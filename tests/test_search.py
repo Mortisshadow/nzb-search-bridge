@@ -28,25 +28,32 @@ class ParseMediaTests(unittest.TestCase):
 class PlanQueriesTests(unittest.TestCase):
     def test_episode_and_pack_queries_are_adjacent_for_structured_and_text_search(self):
         media = parse_media({
-            "id": "tvdb:42:2:7", "kind": "series", "titles": ["Example Show"],
+            "id": "tvdb:42:2:7", "kind": "series", "titles": ["Example: Show", "Alias"],
             "tvdbId": 42, "tvdbSeason": 2, "tvdbEpisode": 7,
         })
         queries = plan_queries(media)
-        self.assertEqual(queries[0]["tvdbid"], "42")
-        self.assertEqual((queries[0]["season"], queries[0]["ep"]), ("2", "7"))
-        self.assertEqual((queries[1]["season"], "ep" in queries[1]), ("2", False))
-        self.assertEqual(queries[2]["q"], "Example Show S02E07")
-        self.assertEqual(queries[3]["q"], "Example Show S02")
+        self.assertEqual(queries[0]["q"], "Example Show S02E07")
+        self.assertEqual(queries[1]["q"], "Example Show S02")
+        self.assertEqual(queries[2]["tvdbid"], "42")
+        self.assertEqual((queries[2]["season"], queries[2]["ep"]), ("2", "7"))
+        self.assertEqual((queries[3]["season"], "ep" in queries[3]), ("2", False))
+        self.assertEqual(queries[4]["q"], "Alias S02E07")
 
     def test_movie_and_anime_query_variants(self):
         movie = parse_media({"id": "imdb:tt9", "kind": "movie", "titles": ["Example"], "year": 2021})
         self.assertTrue(any(q.get("t") == "movie" and q.get("imdbid") == "9" for q in plan_queries(movie)))
         self.assertTrue(any(q.get("q") == "Example 2021" for q in plan_queries(movie)))
         anime = parse_media({
-            "id": "x", "kind": "series", "titles": ["Show"], "season": 1,
-            "episode": 3, "anime": True, "absoluteEpisode": 15,
+            "id": "x", "kind": "series", "titles": ["星の旅：序章"], "season": 1,
+            "episode": 3, "anime": True, "absoluteEpisode": 15, "relativeAbsoluteEpisode": 5,
+            "episodeAirDate": "2026-11-03",
         })
-        self.assertTrue(any(q.get("q") == "Show 15" for q in plan_queries(anime)))
+        queries = [query["q"] for query in plan_queries(anime)]
+        self.assertEqual(queries[:2], ["星の旅 序章 S01E03", "星の旅 序章 S01"])
+        self.assertIn("星の旅 序章 2026 11 03", queries)
+        self.assertIn("星の旅 序章 15", queries)
+        self.assertIn("星の旅 序章 05", queries)
+        self.assertIn("星の旅 序章 Season 1", queries)
 
 
 class MergeReleasesTests(unittest.TestCase):
@@ -108,6 +115,43 @@ class MergeReleasesTests(unittest.TestCase):
 
 
 class CoverageFixtures(unittest.TestCase):
+    def test_dune_part_number_variant_recovers_german_release_without_media_id(self):
+        media = parse_media({
+            "id": "tt15239678", "kind": "movie", "titles": ["Dune: Part Two"], "year": 2024,
+            "tmdbId": "693134",
+        })
+        queries = plan_queries(media)
+        self.assertEqual([query["q"] for query in queries[:2]], ["Dune Part Two 2024", "Dune Part 2 2024"])
+        release = Release(1, "Fixture", "ldo", "https://one/ldo",
+                          "Dune.Part.2.2024.GERMAN.720P.AC3.WEBRip.H265-LDO", 1234)
+        other_part = Release(1, "Fixture", "other", "https://one/other",
+                             "Dune.Part.20.2024.GERMAN.720p", 1234)
+        feed = {"Dune Part 2 2024": [release, other_part]}
+        self.assertEqual(merge_releases(media, (feed.get(query.get("q"), []) for query in queries[:2])),
+                         [release])
+
+    def test_numeric_part_gets_spelled_out_movie_variant(self):
+        media = parse_media({
+            "id": "x", "kind": "movie", "titles": ["Série: Part 3"], "year": 2024,
+        })
+        self.assertEqual(plan_queries(media)[1]["q"], "Série Part Three 2024")
+        release = Release(1, "Fixture", "guid", "https://one/grab", "Serie.Part.Three.2024.1080p", 1234)
+        self.assertEqual(merge_releases(media, [[release]]), [release])
+
+    def test_severance_primary_text_queries_keep_episode_and_season_releases(self):
+        media = parse_media({
+            "id": "tt11280740:2:3", "kind": "series", "titles": ["Severance"],
+            "season": 2, "episode": 3, "tmdbId": "95396", "tvdbId": "371980",
+        })
+        episode = Release(1, "Fixture", "ethel", "https://one/ethel",
+                          "Severance.S02E03.1080p.WEB.h264-ETHEL", 1000)
+        pack = Release(1, "Fixture", "zerotwo", "https://one/zerotwo",
+                       "Severance.2022.S02.German.DL.Atmos.1080p.ATVP.WEB.H264-ZeroTwo", 5000)
+        feed = {"Severance S02E03": [episode], "Severance S02": [pack]}
+        queries = plan_queries(media)[:2]
+        self.assertEqual(merge_releases(media, (feed.get(query.get("q"), []) for query in queries)),
+                         [episode, pack])
+
     def test_localized_film_and_absolute_anime_fill_missing_title_results(self):
         cases = [
             (

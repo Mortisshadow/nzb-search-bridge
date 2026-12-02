@@ -137,7 +137,9 @@ class SearchService:
                         page.count >= self.settings.page_size
                     )
                     if page_number < self.settings.pages and page.count and keys - earlier and has_more:
-                        tasks.append((indexer, variant, next_offset, page_number + 1))
+                        # Finish paginating the higher-priority queries while
+                        # their results can still make the search deadline.
+                        tasks.appendleft((indexer, variant, next_offset, page_number + 1))
                     earlier.update(keys)
         finally:
             for future in active:

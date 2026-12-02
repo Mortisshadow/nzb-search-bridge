@@ -11,6 +11,7 @@ class NewznabTests(unittest.TestCase):
     def test_caps_and_connection_probe(self):
         caps = ET.fromstring(CAPS)
         self.assertEqual(parse_request("t=caps").kind, "caps")
+        self.assertEqual(caps.find("limits").get("max"), "500")
         self.assertEqual(caps.find("searching/movie-search").get("supportedParams"), "imdbid,tmdbid")
         self.assertEqual(caps.find("searching/tv-search").get("supportedParams"), "imdbid,tmdbid,season,ep")
         self.assertEqual(caps.find("searching/search").get("available"), "no")
@@ -20,10 +21,10 @@ class NewznabTests(unittest.TestCase):
         self.assertNotIn("account-key", repr(probe))
 
     def test_film_and_tv_requests_and_pagination(self):
-        movie = parse_request("t=movie&imdbid=tt0133093&tmdbid=00603&extended=1&limit=500&offset=2")
+        movie = parse_request("t=movie&imdbid=tt0133093&tmdbid=00603&extended=1&limit=1000&offset=2")
         self.assertEqual(movie.kind, "movie")
         self.assertEqual(movie.ids, {"imdbid": "0133093", "tmdbid": "603"})
-        self.assertEqual((movie.limit, movie.offset), (200, 2))
+        self.assertEqual((movie.limit, movie.offset), (500, 2))
 
         series = parse_request("t=tvsearch&tmdbid=101&season=02&ep=07")
         self.assertEqual((series.kind, series.season, series.episode), ("series", "02", "07"))

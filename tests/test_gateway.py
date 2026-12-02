@@ -193,6 +193,16 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(sorted(job.result() for job in responses), [200, 200, 429])
         self.assertEqual(self.ledger(), {"limited": 2})
 
+    def test_primary_episode_second_page_runs_before_other_variants(self):
+        self.gateway.settings = replace(
+            self.gateway.settings, indexer_ids=(1,), parallelism=1,
+        )
+        self.assertEqual(self.newznab(TV_QUERY)[0], 200)
+        first, second = self.upstream.calls[:2]
+        self.assertEqual(first[1]["q"], "Example Show S02E07")
+        self.assertEqual(second, (first[0], first[1], 1))
+        self.assertEqual(self.ledger(), {"limited": 1})
+
     def test_authorization_and_invalid_probes_do_not_start_searches(self):
         self.assertEqual(self.newznab(MOVIE_QUERY, key="wrong")[0], 401)
         self.assertEqual(self.newznab(MOVIE_QUERY, key=None)[0], 401)

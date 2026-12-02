@@ -12,7 +12,7 @@ from xml.etree import ElementTree as ET
 
 
 DEFAULT_LIMIT = 50
-MAX_LIMIT = 200
+MAX_LIMIT = 500
 MAX_OFFSET = 10_000
 XML_NAMESPACE = "http://www.newznab.com/DTD/2010/feeds/attributes/"
 CAPS = f"""<?xml version="1.0" encoding="UTF-8"?>

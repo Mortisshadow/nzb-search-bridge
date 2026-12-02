@@ -66,7 +66,7 @@ class Settings:
     active_searches: int = 4
     variants: int = 8
     pages: int = 2
-    page_size: int = 50
+    page_size: int = 250
     timeout: int = 8
     search_timeout: int = 18
 
@@ -110,7 +110,7 @@ class Settings:
             active_searches=number("NZB_ACTIVE_SEARCHES", 4, 16),
             variants=number("NZB_VARIANTS", 8, 16),
             pages=number("NZB_PAGES", 2, 4),
-            page_size=number("NZB_PAGE_SIZE", 50, 100),
+            page_size=number("NZB_PAGE_SIZE", 250, 500),
             timeout=number("PROWLARR_TIMEOUT", 8, 60),
             search_timeout=number("NZB_SEARCH_TIMEOUT", 18, 60),
         )
