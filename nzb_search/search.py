@@ -154,29 +154,6 @@ def _plain_title(value: str) -> str:
     return " ".join(words.split())
 
 
-def _title_phrase(value: str) -> str:
-    words = " ".join(_normal_title(word) for word in _plain_title(value).split())
-    return f" {words} "
-
-
-_PART_WORDS = ("One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten")
-_PART_ALTERNATES = {
-    **{word.lower(): str(number) for number, word in enumerate(_PART_WORDS, 1)},
-    **{str(number): word for number, word in enumerate(_PART_WORDS, 1)},
-}
-_PART_NUMBER = re.compile(
-    r"(?:^| )part (" + "|".join(_PART_ALTERNATES) + r")(?= |$)", re.IGNORECASE | re.ASCII
-)
-
-
-def _part_number_alias(title: str) -> str | None:
-    match = _PART_NUMBER.search(title)
-    if match is None:
-        return None
-    start, end = match.span(1)
-    return title[:start] + _PART_ALTERNATES[match[1].lower()] + title[end:]
-
-
 def plan_queries(media: Media) -> list[dict[str, str]]:
     """Return deterministic Newznab query maps in descending relevance order."""
     params: list[dict[str, str]] = []
@@ -240,9 +217,6 @@ def plan_queries(media: Media) -> list[dict[str, str]]:
                 add({"t": "search", "q": f"{title} {media.year}", "cat": "2000,5040"})
             else:
                 add_text(f"{title} {media.year}" if media.year else title)
-            counterpart = _part_number_alias(title)
-            if counterpart:
-                add_text(f"{counterpart} {media.year}" if media.year else counterpart)
         elif season is not None:
             if episode is not None:
                 add_text(f"{title} S{season:02d}E{episode:02d}")
@@ -307,21 +281,14 @@ def _id_match(media: Media, release: Release) -> bool | None:
     return any(comparable) if comparable else None
 
 
-def _relevance(
-    media: Media, release: Release, aliases: tuple[str, ...], part_aliases: tuple[str, ...],
-) -> int:
+def _relevance(media: Media, release: Release) -> int:
     title = release.title
     id_match = _id_match(media, release)
     if id_match is False:
         return 0
-    if not id_match:
-        normalized = _normal_title(title)
-        if not any(alias in normalized for alias in aliases):
-            if not part_aliases:
-                return 0
-            phrase = _title_phrase(title)
-            if not any(alias in phrase for alias in part_aliases):
-                return 0
+    normalized = _normal_title(title)
+    if not id_match and not any(_normal_title(alias) in normalized for alias in media.titles):
+        return 0
     if media.kind == "movie":
         return 3 if id_match or not media.year or str(media.year) in title else 1
 
@@ -361,17 +328,10 @@ def merge_releases(media: Media, batches: Iterable[Iterable[Release]]) -> list[R
     Same-indexer GUIDs are duplicates. Across indexers, only identical
     normalized release titles *and* sizes collapse; alternate encodes survive.
     """
-    aliases = tuple(_normal_title(title) for title in media.titles)
-    part_aliases: tuple[str, ...] = ()
-    if media.kind == "movie":
-        part_aliases = tuple(
-            _title_phrase(counterpart) for title in media.titles
-            if (counterpart := _part_number_alias(_plain_title(title))) is not None
-        )
     candidates: list[tuple[int, Release]] = []
     for batch in batches:
         for release in batch:
-            rank = _relevance(media, release, aliases, part_aliases)
+            rank = _relevance(media, release)
             if rank:
                 candidates.append((rank, release))
     candidates.sort(key=lambda pair: (

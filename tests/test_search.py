@@ -115,38 +115,16 @@ class MergeReleasesTests(unittest.TestCase):
 
 
 class CoverageFixtures(unittest.TestCase):
-    def test_dune_part_number_variant_recovers_german_release_without_media_id(self):
-        media = parse_media({
-            "id": "tt15239678", "kind": "movie", "titles": ["Dune: Part Two"], "year": 2024,
-            "tmdbId": "693134",
-        })
-        queries = plan_queries(media)
-        self.assertEqual([query["q"] for query in queries[:2]], ["Dune Part Two 2024", "Dune Part 2 2024"])
-        self.assertEqual([query["cat"] for query in queries], ["2000,5040", "2000", "2000", "2000", "2000"])
-        release = Release(1, "Fixture", "ldo", "https://one/ldo",
-                          "Dune.Part.2.2024.GERMAN.720P.AC3.WEBRip.H265-LDO", 1234)
-        other_part = Release(1, "Fixture", "other", "https://one/other",
-                             "Dune.Part.20.2024.GERMAN.720p", 1234)
-        feed = {"Dune Part 2 2024": [release, other_part]}
-        self.assertEqual(merge_releases(media, (feed.get(query.get("q"), []) for query in queries[:2])),
-                         [release])
-
     def test_primary_movie_query_can_recover_release_filed_as_tv_hd(self):
         media = parse_media({
             "id": "tt15239678", "kind": "movie", "titles": ["Dune: Part Two"], "year": 2024,
         })
         release = Release(1, "Fixture", "tv-hd", "https://one/tv-hd", "Dune - Part Two (2024)", 14310276565)
         feeds = {("Dune Part Two 2024", "2000,5040"): [release]}
-        batches = (feeds.get((query.get("q"), query["cat"]), []) for query in plan_queries(media))
+        queries = plan_queries(media)
+        self.assertEqual([query["cat"] for query in queries], ["2000,5040", "2000", "2000"])
+        batches = (feeds.get((query.get("q"), query["cat"]), []) for query in queries)
         self.assertEqual(merge_releases(media, batches), [release])
-
-    def test_numeric_part_gets_spelled_out_movie_variant(self):
-        media = parse_media({
-            "id": "x", "kind": "movie", "titles": ["Série: Part 3"], "year": 2024,
-        })
-        self.assertEqual(plan_queries(media)[1]["q"], "Série Part Three 2024")
-        release = Release(1, "Fixture", "guid", "https://one/grab", "Serie.Part.Three.2024.1080p", 1234)
-        self.assertEqual(merge_releases(media, [[release]]), [release])
 
     def test_severance_primary_text_queries_keep_episode_and_season_releases(self):
         media = parse_media({
