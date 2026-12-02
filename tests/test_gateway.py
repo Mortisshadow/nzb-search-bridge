@@ -46,12 +46,15 @@ class FixtureProwlarr:
         self.calls.append((indexer_id, params, offset))
         if self.fail_search:
             raise UpstreamError(f"http://prowlarr.local/api?apikey={SECRET}")
-        if params["q"].endswith("S02E07"):
+        if params.get("q", "").endswith("S02E07"):
             releases = {0: [EPISODE], 1: [ALT]}[offset]
             total = 2 if indexer_id == 1 else 1
-        else:
+        elif params.get("q", "").endswith("S02") or params.get("season") == "2" and "ep" not in params:
             releases = [PACK]
             total = 1
+        else:
+            releases = []
+            total = 0
         return Page([
             Release(
                 indexer_id, f"Indexer {indexer_id}", title,
@@ -125,7 +128,7 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual({item["title"] for item in results}, {EPISODE, PACK, ALT})
         self.assertEqual(len(results), 3)
         self.assertTrue(any(offset == 1 for _, _, offset in self.upstream.calls))
-        self.assertTrue(any(params["q"].endswith("S02") for _, params, _ in self.upstream.calls))
+        self.assertTrue(any(params.get("q", "").endswith("S02") for _, params, _ in self.upstream.calls))
         self.assertNotIn(SECRET.encode(), body)
         self.assertNotIn(b"prowlarr.local", body)
         self.assertNotIn(b"apikey", body)

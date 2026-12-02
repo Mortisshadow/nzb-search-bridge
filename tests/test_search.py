@@ -2,7 +2,7 @@
 
 import unittest
 
-from nzb_search.search import Media, Release, merge_releases, parse_media, plan_queries
+from nzb_search.search import Release, merge_releases, parse_media, plan_queries
 
 
 class ParseMediaTests(unittest.TestCase):
@@ -80,6 +80,66 @@ class MergeReleasesTests(unittest.TestCase):
         different = self.release(guid="director", title="Example.Show.S02E07.Directors.Cut", size=3000, download_url="https://one/director")
         merged = merge_releases(self.media, [[one, duplicate, different]])
         self.assertEqual(len(merged), 2)
+
+    def test_episode_ranges_season_collection_and_repost(self):
+        ranges = [
+            self.release(guid="range", download_url="https://one/range",
+                         title="Example.Show.S02E06-E08.1080p"),
+            self.release(guid="pack", download_url="https://one/pack",
+                         title="Example.Show.S01-S03.Complete"),
+            self.release(guid="miss", download_url="https://one/miss",
+                         title="Example.Show.S02E01-E06.1080p"),
+        ]
+        original = self.release(published="2026-03-29T12:00:00+00:00")
+        repost = self.release(indexer_id=2, guid="repost", download_url="https://two/repost",
+                              published="2026-04-04T12:00:00+00:00")
+        merged = merge_releases(self.media, [ranges, [original, repost]])
+        self.assertEqual({release.guid for release in merged}, {"range", "pack", "guid-1", "repost"})
+
+    def test_wrong_date_and_wrong_imdb_are_filtered(self):
+        media = parse_media({
+            "id": "tt10:2:7", "kind": "series", "titles": ["Example Show"],
+            "imdbId": "tt10", "season": 2, "episode": 7, "episodeAirDate": "2026-11-03",
+        })
+        today = self.release(guid="correct", title="Example.Show.2026.11.03.1080p")
+        yesterday = self.release(guid="yesterday", title="Example.Show.2026.11.02.1080p")
+        wrong_imdb = self.release(imdb_id="11")
+        self.assertEqual(merge_releases(media, [[today, yesterday, wrong_imdb]]), [today])
+
+
+class CoverageFixtures(unittest.TestCase):
+    def test_localized_film_and_absolute_anime_fill_missing_title_results(self):
+        cases = [
+            (
+                {
+                    "id": "tt1234", "kind": "movie", "titles": ["The Example", "Das Beispiel"],
+                    "imdbId": "tt1234", "year": 2021,
+                },
+                "The Example 2021",
+                "Das Beispiel 2021",
+                "Das.Beispiel.2021.GERMAN.1080p-GROUP",
+            ),
+            (
+                {
+                    "id": "tt1234:2:3", "kind": "series", "titles": ["星の旅", "Star Journey"],
+                    "imdbId": "tt1234", "season": 2, "episode": 3,
+                    "anime": True, "absoluteEpisode": 15,
+                },
+                "星の旅 S02E03",
+                "Star Journey 15",
+                "[Fansub] Star Journey - 15v2 [1080p]",
+            ),
+        ]
+        for value, baseline, extra, title in cases:
+            with self.subTest(extra=extra):
+                media = parse_media(value)
+                queries = plan_queries(media)[:8]
+                release = Release(1, "Fixture", "guid", "https://one/grab", title, 1234)
+                feed = {baseline: [], extra: [release]}
+                self.assertIn(baseline, [query.get("q") for query in queries])
+                self.assertEqual(merge_releases(media, [feed[baseline]]), [])
+                self.assertEqual(merge_releases(media, (feed.get(q.get("q"), [])
+                                                       for q in queries)), [release])
 
 
 if __name__ == "__main__":

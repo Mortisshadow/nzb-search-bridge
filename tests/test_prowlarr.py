@@ -63,7 +63,8 @@ class ProwlarrTests(unittest.TestCase):
         self.assertEqual(page.releases[0].audio_languages, ("de",))
         self.assertEqual(page.releases[0].subtitle_languages, ("en",))
         self.assertIn("/base/12/api?", self.server_state["paths"][0])
-        self.assertIn("apikey=secret", self.server_state["paths"][0])
+        self.assertEqual(self.server_state["keys"][0], "secret")
+        self.assertNotIn("secret", self.server_state["paths"][0])
         self.assertIn("offset=20", self.server_state["paths"][0])
 
     def test_download_accepts_generated_path_and_validates_nzb(self):

@@ -165,9 +165,16 @@ class Prowlarr:
         if offset < 0 or limit <= 0:
             raise ValueError("offset must be nonnegative and limit positive")
         query = {str(k): str(v) for k, v in params.items()}
-        query.update({"apikey": self._api_key, "offset": str(offset), "limit": str(limit)})
+        query.update({"offset": str(offset), "limit": str(limit)})
         url = f"{self._base}/{indexer_id}/api?{urllib.parse.urlencode(query)}"
-        body = self._open(url, headers={"Accept": "application/rss+xml, application/xml"}, max_bytes=_MAX_FEED_BYTES)
+        body = self._open(
+            url,
+            headers={
+                "Accept": "application/rss+xml, application/xml",
+                "X-Api-Key": self._api_key,
+            },
+            max_bytes=_MAX_FEED_BYTES,
+        )
         try:
             if re.search(rb"<!ENTITY\s", body, re.IGNORECASE):
                 raise UpstreamError("Invalid Prowlarr feed")

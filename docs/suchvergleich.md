@@ -2,7 +2,7 @@
 
 ## Quellenstand und Aussagegrenzen
 
-Verglichen sind die Quellstände **Viren070/AIOStreams `f8313a4d6fb02851aeaf08b3056f94bfb455a31c`** und **NZBRelay `9f7142d79a83fdf8e43b457fed993dbf29d4b9f1`**. Die Links unten zeigen jeweils genau auf diese Revisionen. Das ist eine Auswertung des Quellcodes, kein Lauf gegen echte Indexer. Die lokalen Python-Tests beschreiben simulierte Fälle; sie wurden hier nicht ausgeführt. Daraus folgen keine Aussagen über Trefferquote, Suchdauer oder tatsächliche Indexer-Unterstützung.
+Verglichen sind die Quellstände **Viren070/AIOStreams `f8313a4d6fb02851aeaf08b3056f94bfb455a31c`** und **NZBRelay `9f7142d79a83fdf8e43b457fed993dbf29d4b9f1`**. Die Quellen und die simulierten CI-Feeds belegen die beschriebenen Suchpfade und Fixture-Erwartungen. Trefferquote, Suchdauer und tatsächliche Indexer-Unterstützung sind Gegenstand des Live-Tests.
 
 ## Wie die Suchpfade arbeiten
 
@@ -18,13 +18,15 @@ Relay-Details oben sind im Server-Aufrufpfad verdrahtet: `server.js` erstellt Pa
 
 ## Simulierte Fixture-Beispiele aus diesem Projekt
 
-Die folgenden Ergebnisse sind **aus den Assertions in `tests/test_search.py` abgeleitete Sollwerte**, keine gemessenen Suchresultate. Es wurde kein Testlauf ausgeführt.
+Die folgenden Ergebnisse verwenden künstliche Releases. Der Test hält die Indexer-Antworten fest und ändert die ausgeführte Suchvariante. Der Primärtitel-Lauf dient jeweils als Vergleich für die Zusatzabfragen.
 
 | Eingabe | Erwartete Query-/Merge-Wirkung laut Fixture | Was das nicht belegt |
 | --- | --- | --- |
 | `tvdbId=42`, TVDB-Staffel 2, Folge 7, Titel `Example Show` | Erste Queries: `tvsearch` mit TVDB-ID plus `season=2, ep=7`; danach dieselbe ID mit nur `season=2`; danach Text `Example Show S02E07` und `Example Show S02`. | Ob Indexer die IDs/Parameter unterstützen oder tatsächlich Pack-Treffer liefern. |
 | Film `Example`, Jahr 2021, IMDb `tt9` | Ein `movie`-Plan mit `imdbid=9` und eine Textvariante `Example 2021`. | Ob die Textsuche den Film vom gleichnamigen Remake trennt. |
 | Anime `Show`, absolut Folge 15 | Eine Queryvariante `Show 15` ist vorgesehen. | Ob der Indexer absolute Anime-Nummerierung verwendet. |
+| Film `The Example` / `Das Beispiel`, 2021 | Die Anfrage mit Primärtitel bleibt im Feed leer. `Das Beispiel 2021` liefert `Das.Beispiel.2021.GERMAN.1080p-GROUP`. | Ob der lokalisierte Titel für echte Indexer in AIOStreams' Metadaten verfügbar ist. |
+| Anime `星の旅` / `Star Journey`, S02E03, absolut Folge 15 | `星の旅 S02E03` bleibt im Feed leer. `Star Journey 15` liefert `[Fansub] Star Journey - 15v2 [1080p]` innerhalb der ersten acht Varianten. | Ob reale Animefolgen dieselbe Zählweise verwenden. |
 | `Example.Show.S02E07.1080p.WEB-DL`, `...2160p...`, `...S02.COMPLETE` sowie Kopie über zweiten Indexer | Gleicher Titel und Größe über Indexer hinweg bzw. doppelte GUID werden zusammengeführt; abweichende Auflösung und Staffel-Pack bleiben; `S03E01` wird ausgeschlossen. | Reale Release-Titelkonventionen, Größenangaben oder Nutzbarkeit der NZBs. |
 
 Die zugrunde liegenden Erwartungen stehen in [Query-Fixtures](../tests/test_search.py#L28-L49) und [Merge-Fixtures](../tests/test_search.py#L52-L82). Die Merge-Regeln selbst stehen in [merge_releases](../nzb_search/search.py#L224-L290).
@@ -34,14 +36,14 @@ Die zugrunde liegenden Erwartungen stehen in [Query-Fixtures](../tests/test_sear
 ### Vorbereitung
 
 1. Eine isolierte Test-LXC mit **Ubuntu 24.04, 2 vCPU, 4 GB RAM und 20 GB Speicher** bereitstellen. Sie benötigt Netzwerkzugriff auf beide Testdienste, denselben Prowlarr-/Indexerbestand und die freigegebenen Newznab-Endpunkte. Zugangsdaten bleiben in der jeweiligen Testkonfiguration und gehören weder in Screenshots noch ins Protokoll.
-2. Beide Implementierungen mit den oben genannten Revisionen und getrennten Konfigurations-/Cache-Verzeichnissen starten. Nicht gleichzeitig verschiedene Indexerlisten verwenden. AIOStreams über den Prowlarr-Addon-Pfad testen und Relay so konfigurieren, dass seine Manager- und direkten Newznab-Abfragen nicht versehentlich einen zusätzlichen Indexerbestand einbeziehen.
+2. Beide Referenzsysteme mit den oben genannten Revisionen und die Bridge in gepatchtem AIOStreams starten. Jeweils getrennte Konfigurations- und Cache-Verzeichnisse verwenden. AIOStreams über den Prowlarr-Addon-Pfad testen, NZBRelay auf denselben Manager-Indexerbestand konfigurieren und dieselben IDs in die Bridge eintragen.
 3. Für jede Quelle eine Zuordnungstabelle der aktiven Indexer anlegen: **Prowlarr-ID**, Relay-`dedupeKey`/Endpunkt, angezeigter Indexername und aktivierter Status. Nur identische Indexer-Identitäten in den Ergebnisvergleich aufnehmen; wenn IDs nicht systemübergreifend gleich sind, beide IDs samt Zuordnung festhalten.
 4. Ein festes, datenschutzfreies Medienmanifest speichern. Pro Eintrag genau dieselbe ID, Typ, Primärtitel, Aliasliste, Jahr und Staffel/Folge für beide Seiten verwenden. Die Suite sollte mindestens Film mit Jahr, Serienepisode, laufende Staffel, Staffelpack, Animealias/absolute Folge und datumsbasierte Serie enthalten. IDs und Titellisten nicht zwischen Läufen aus Metadaten neu auflösen lassen.
 
 ### Ablauf
 
 1. Uhrzeit, Revision, Konfiguration, aktive Indexer, Suchmodus und Cachezustand dokumentieren. Eine Prozessneustart-Runde als **App-Kaltstart** ausführen; sie leert nicht zwingend Prowlarr- oder Indexer-Caches. Den zweiten Aufruf mit identischem Inhalt als **Warmwiederholung** erfassen. Cachezustände nicht als gleichwertig annehmen, sondern für jede Seite einzeln protokollieren.
-2. Je Medienfall dieselbe Anfrage an beide Seiten senden. Serienfälle einzeln für Episode, Staffel/Pack und—falls anwendbar—Anime-/Datumsvarianten erfassen. Nicht nur die finale Ergebnisliste vergleichen: auch tatsächlich versendete Queryform, aufgerufene Indexer-IDs, Capabilities, Seitenzahl, Timeout und Teilfehler notieren.
+2. Je Medienfall dieselbe Anfrage an alle drei Systeme senden. Bei Serien Episode, Staffelpack und gegebenenfalls Anime- oder Datumsvarianten einzeln erfassen. Queryform, aufgerufene Indexer-IDs, Fähigkeiten, Seitenzahl, Timeout und Teilfehler zusammen mit der Ergebnisliste protokollieren.
 3. Ergebnisse je Indexer anhand von Indexer-Identität, Titel, Größe und Erscheinungsdatum abgleichen. NZB-URLs nicht ungeschützt exportieren; für den Vergleich reicht ein lokaler Hash der URL oder GUID. Gleiche Releases mit abweichenden Metadaten separat markieren.
 4. Mindestens drei Wiederholungen pro Fall durchführen, dabei eine Kaltstart- und zwei Warmwiederholungen. Live-Treffer können sich ändern; deshalb Zeitstempel, Indexerantwortstatus und Cachezustand jeder Runde aufbewahren.
 
@@ -50,10 +52,16 @@ Die zugrunde liegenden Erwartungen stehen in [Query-Fixtures](../tests/test_sear
 | Feld | Aufzeichnung |
 | --- | --- |
 | Fall / Anfrage | Fixture-ID; `movie`/`series`; Primärtitel und Alias; Jahr; Staffel/Folge; Anime-/Airdate-Flag |
-| Implementierung / Lauf | AIOStreams oder Relay; Revision; Zeitstempel; App-Kaltstart/Warm; Dauer; vollständig/partiell/Fehler |
+| Implementierung / Lauf | AIOStreams, NZBRelay oder Bridge, jeweils mit Revision, Zeitstempel, Cachezustand, Dauer und Ergebnisstatus |
 | Indexer | Prowlarr-ID falls vorhanden; Relay-`dedupeKey`; Endpunktname; gleiche Identität bestätigt: ja/nein |
 | Suchplan | Planrang; `t`; ID-Parameter; `q`; `season`/`ep`; Kategorie; Capabilitiesquelle; tatsächlich gesendet/übersprungen und Grund |
 | Release | Originaltitel; Größe; Alter/Datum; Indexername; lokaler Hash von GUID/Download-URL; Kennzeichnung Episode/Range/Staffelpack |
-| Abgleich | nur AIO, nur Relay oder beide; fehlend durch Suche/Timeout/Filter/Caps/Dedupe; zusammengeführte Dublette und deren Schlüssel; alternative Auflösung/Cut blieb separat: ja/nein |
+| Abgleich | Pro System gefunden oder fehlend, mit Grund und gegebenenfalls Deduplizierungsschlüssel. Festhalten, welche alternativen Auflösungen und Schnitte separat bleiben. |
+
+### Wiedergabe prüfen
+
+1. Rufe mit Person B eine Episode mit benachbarten Folgen im selben Staffelpack auf. Prüfe, dass ein Einzelrelease und das Pack in derselben Stream-Liste stehen. Starte beide nacheinander und prüfe im AIOStreams-Dashboard die ausgewählte Datei und den erfolgreichen NNTP-Abruf. Bei einem Pack mit S02E06 und S02E07 muss die Suche nach S02E07 die Datei von Folge 7 starten.
+2. Wiederhole die Suche mit einem zweiten Gerät desselben Kontos und löse gleichzeitig eine Suche von Person A aus. Verwende für den Versuch ein kleines Tageslimit. Prüfe, dass die zweite Buchung am Limit abgewiesen wird, der Admin weiter suchen kann und der hinterlegte NZB-Abruf auch nach einem Neustart funktioniert.
+3. Vergleiche die von AIOStreams gelieferten Stream- und NZB-URLs mit dem konfigurierten Bridge-Ursprung. Prüfe die Logs und Antwortdaten auf Prowlarr-Zugangsdaten, ohne die Schlüssel in das Protokoll zu kopieren.
 
 Damit lassen sich **fehlende Treffer** von **nicht abgefragten Indexern**, **unterstützten Parametern**, **Filterentscheidungen** und **Deduplizierung** unterscheiden. Eine Ergebniszahl allein ist kein ausreichender Vergleich.

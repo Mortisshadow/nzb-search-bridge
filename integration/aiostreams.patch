@@ -1,3 +1,15 @@
+diff --git a/Dockerfile b/Dockerfile
+index b8a63ed..9125b1f 100644
+--- a/Dockerfile
++++ b/Dockerfile
+@@ -50,6 +50,7 @@ COPY resources ./resources
+ 
+ # Build the project.
+ RUN pnpm run build
++RUN pnpm -F core exec tsx --test --test-force-exit --import ./test/setup.ts src/usenet/integration/managed-search.test.ts
+ 
+ # Remove development dependencies.
+ RUN rm -rf node_modules
 diff --git a/packages/core/src/builtins/newznab/addon.ts b/packages/core/src/builtins/newznab/addon.ts
 index d65b70e..20887e7 100644
 --- a/packages/core/src/builtins/newznab/addon.ts
@@ -377,3 +389,45 @@ index dc23778..16277c5 100644
          const errorStreams = streams.filter(
            (s) => s.type === constants.ERROR_STREAM_TYPE
          );
+diff --git a/packages/core/src/usenet/integration/managed-search.test.ts b/packages/core/src/usenet/integration/managed-search.test.ts
+new file mode 100644
+index 0000000..945c09b
+--- /dev/null
++++ b/packages/core/src/usenet/integration/managed-search.test.ts
+@@ -0,0 +1,23 @@
++import assert from 'node:assert/strict';
++import { test } from 'node:test';
++import '../../index.js';
++import { selectStreamFile } from './library.js';
++
++test('plays the requested episode from a Staffelpack', async () => {
++  const title = 'Example.Show.S02.COMPLETE.1080p.WEB-DL';
++  const selected = await selectStreamFile(
++    {
++      type: 'usenet',
++      nzb: 'http://nzb-search:8080/nzb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.nzb',
++      hash: 'synthetic-pack',
++      filename: title,
++      metadata: { titles: ['Example Show'], season: 2, episode: 7 },
++    },
++    title,
++    [
++      { index: 0, name: 'Example.Show.S02E06.mkv', size: 2_000_000_000 },
++      { index: 1, name: 'Example.Show.S02E07.mkv', size: 1_000_000_000 },
++    ]
++  );
++  assert.equal(selected?.index, 1);
++});
+diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
+index eafb0d1..bc3ec53 100644
+--- a/packages/core/src/utils/http/private-addresses.ts
++++ b/packages/core/src/utils/http/private-addresses.ts
+@@ -50,6 +50,8 @@ function exemptDestinations(): Set<string> {
+     const next = new Set<string>();
+     collect(bootstrap, next);
+     collect(current, next);
++    collect(process.env.NZB_SEARCH_URL, next);
++    collect(process.env.NZB_GRAB_URL, next);
+     exempt = next;
+     exemptFor = current;
+   }
