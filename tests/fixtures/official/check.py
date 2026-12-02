@@ -62,6 +62,8 @@ def get_json(url, *, data=None, status=200):
 
 def add_user(key, auth, label):
     config = {
+        "formatter": {"id": "gdrive"},
+        "sortCriteria": {"global": []},
         "presets": [{
             "type": "newznab",
             "instanceId": "fixture",
