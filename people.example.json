@@ -1,10 +1,10 @@
 {
   "admin": {
-    "accounts": ["00000000-0000-0000-0000-000000000001"],
+    "api_key": "change-this-admin-example-key",
     "daily_limit": null
   },
   "person-b": {
-    "accounts": ["00000000-0000-0000-0000-000000000002"],
+    "api_key": "change-this-person-b-example-key",
     "daily_limit": 100
   }
 }

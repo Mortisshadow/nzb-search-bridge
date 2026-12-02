@@ -14,9 +14,9 @@ concurrency:
 
 jobs:
   gateway:
-    name: Gateway tests and image
+    name: Gateway and official AIOStreams
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,45 +28,14 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Build gateway image
         run: docker build -t nzb-search:local .
+      - name: Exercise two API keys with official AIOStreams
+        env:
+          AIOSTREAMS_IMAGE: ghcr.io/viren070/aiostreams:v2.38.1
+        run: python tests/official_smoke.py
       - name: Save gateway image
         run: docker save nzb-search:local | gzip > nzb-search-image.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: nzb-search-amd64
           path: nzb-search-image.tar.gz
-          retention-days: 7
-
-  aiostreams:
-    name: Patched AIOStreams image
-    runs-on: ubuntu-24.04
-    timeout-minutes: 50
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Read pinned upstream revision
-        id: upstream
-        run: printf 'ref=%s\n' "$(cat integration/aiostreams.ref)" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@v4
-        with:
-          repository: Viren070/AIOStreams
-          ref: ${{ steps.upstream.outputs.ref }}
-          path: aiostreams
-          persist-credentials: false
-      - name: Apply integration patch
-        working-directory: aiostreams
-        run: git apply --check ../integration/aiostreams.patch && git apply ../integration/aiostreams.patch
-      - name: Build AIOStreams
-        working-directory: aiostreams
-        run: docker build -t aiostreams-nzb-search:local .
-      - name: Archive image and corresponding source
-        run: |
-          docker save aiostreams-nzb-search:local | gzip > aiostreams-image.tar.gz
-          tar --exclude=.git -czf aiostreams-source.tar.gz aiostreams
-      - uses: actions/upload-artifact@v4
-        with:
-          name: aiostreams-nzb-search-amd64
-          path: |
-            aiostreams-image.tar.gz
-            aiostreams-source.tar.gz
           retention-days: 7

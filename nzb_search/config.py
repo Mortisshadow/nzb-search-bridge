@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,6 +16,10 @@ class Person:
     daily_limit: int | None
 
 
+def key_digest(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()
+
+
 def load_people(path: Path) -> dict[str, Person]:
     records = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(records, dict) or not records:
@@ -23,16 +29,16 @@ def load_people(path: Path) -> dict[str, Person]:
     for name, record in records.items():
         if not name or not isinstance(record, dict):
             raise ValueError("Invalid person")
-        aliases = record.get("accounts")
+        api_key = record.get("api_key")
         limit = record["daily_limit"]
         if limit is not None and (type(limit) is not int or limit < 0):
             raise ValueError("Invalid daily limit")
-        if not isinstance(aliases, list) or not aliases:
-            raise ValueError("A person requires an AIOStreams account")
-        for alias in aliases:
-            if not isinstance(alias, str) or not alias or alias in people:
-                raise ValueError("Invalid or duplicate AIOStreams account")
-            people[alias] = Person(name, limit)
+        if not isinstance(api_key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{24,128}", api_key):
+            raise ValueError("Invalid Newznab API key")
+        digest = key_digest(api_key)
+        if digest in people:
+            raise ValueError("Duplicate Newznab API key")
+        people[digest] = Person(name, limit)
     return people
 
 
@@ -49,11 +55,13 @@ class Settings:
     prowlarr_key: str
     indexer_ids: tuple[int, ...]
     redirect_hosts: tuple[str, ...]
-    search_token: str
     grab_url: str
     database: Path
     timezone: ZoneInfo
     people: dict[str, Person]
+    metadata_url: str = "https://v3-cinemeta.strem.io"
+    tmdb_token: str | None = None
+    metadata_timeout: int = 4
     parallelism: int = 4
     active_searches: int = 4
     variants: int = 8
@@ -77,9 +85,9 @@ class Settings:
         ))
         if not 1 <= len(indexer_ids) <= 16 or min(indexer_ids) < 1:
             raise ValueError("Configure 1 to 16 Usenet indexer IDs")
-        token = os.environ["NZB_SEARCH_TOKEN"]
         prowlarr_key = os.environ["PROWLARR_API_KEY"]
-        if len(token) < 24 or not prowlarr_key or token == prowlarr_key:
+        people = load_people(Path(os.environ.get("NZB_PEOPLE", "/config/people.json")))
+        if not prowlarr_key or key_digest(prowlarr_key) in people:
             raise ValueError("Invalid service credentials")
 
         return cls(
@@ -91,11 +99,13 @@ class Settings:
                     "PROWLARR_REDIRECT_HOSTS", ""
                 ).split(",") if host.strip()
             ),
-            search_token=token,
             grab_url=grab_url,
             database=Path(os.environ.get("NZB_DB", "/data/nzb-search.sqlite3")),
             timezone=ZoneInfo(os.environ.get("NZB_TIMEZONE", "Europe/Berlin")),
-            people=load_people(Path(os.environ.get("NZB_PEOPLE", "/config/people.json"))),
+            people=people,
+            metadata_url=os.environ.get("NZB_METADATA_URL", "https://v3-cinemeta.strem.io"),
+            tmdb_token=os.environ.get("NZB_TMDB_TOKEN") or None,
+            metadata_timeout=number("NZB_METADATA_TIMEOUT", 4, 15),
             parallelism=number("NZB_PARALLELISM", 4, 16),
             active_searches=number("NZB_ACTIVE_SEARCHES", 4, 16),
             variants=number("NZB_VARIANTS", 8, 16),

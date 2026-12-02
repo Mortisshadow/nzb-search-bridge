@@ -159,13 +159,16 @@ def plan_queries(media: Media) -> list[dict[str, str]]:
     # A query carrying an indexable ID is the strongest signal. TVDB episode
     # coordinates take precedence when present, as they belong to the same map.
     id_fields: list[tuple[str, str | None]] = []
-    if media.kind == "series" and media.tvdbId:
+    prefer_tvdb = media.kind == "series" and (
+        media.tvdbSeason is not None or not media.imdbId
+    )
+    if prefer_tvdb and media.tvdbId:
         id_fields.append(("tvdbid", media.tvdbId))
     if media.imdbId:
         id_fields.append(("imdbid", media.imdbId.removeprefix("tt")))
     if media.tmdbId:
         id_fields.append(("tmdbid", media.tmdbId))
-    if media.tvdbId and media.kind != "series":
+    if media.tvdbId and not prefer_tvdb:
         id_fields.append(("tvdbid", media.tvdbId))
     season = media.season if media.season is not None else media.tvdbSeason
     episode = media.episode if media.episode is not None else media.tvdbEpisode
@@ -176,6 +179,11 @@ def plan_queries(media: Media) -> list[dict[str, str]]:
         base: dict[str, Any] = {"t": "movie" if media.kind == "movie" else "tvsearch", key: identifier}
         if media.kind == "movie" and media.year:
             base["year"] = media.year
+        if media.kind == "series" and media.episodeAirDate:
+            year, month, day = media.episodeAirDate.split("-")
+            add({**base, "season": year, "ep": f"{month}/{day}"})
+            if season is None:
+                return
         mapped_season = media.tvdbSeason if key == "tvdbid" else None
         mapped_episode = media.tvdbEpisode if key == "tvdbid" else None
         search_season = mapped_season if mapped_season is not None else season
@@ -276,6 +284,8 @@ def _relevance(media: Media, release: Release) -> int:
     dated = _DATE_FORMS.search(title)
     if dated and media.episodeAirDate:
         return 4 if "-".join(dated.groups()) == media.episodeAirDate else 0
+    if media.episodeAirDate and not coordinates:
+        return 0
     numbered = list(_NUMBERED.finditer(title))
     for match in numbered:
         season = int(match[1] or match[2])

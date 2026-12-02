@@ -2,20 +2,19 @@ from __future__ import annotations
 
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, time, timedelta
+from math import ceil
 from pathlib import Path
 from secrets import token_urlsafe
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .search import Release
 
 
 class LimitReached(Exception):
-    pass
-
-
-class OperationConflict(Exception):
-    pass
+    def __init__(self, retry_after: int):
+        self.retry_after = retry_after
 
 
 class State:
@@ -41,31 +40,23 @@ class State:
     def connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.path, timeout=5)
 
-    def admit(
-        self, person: str, operation: str, media: str, limit: int | None,
-        *, now: datetime | None = None,
-    ) -> None:
+    def admit(self, person: str, limit: int | None, *, now: datetime | None = None) -> None:
+        if limit is None:
+            return
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            previous = db.execute(
-                "SELECT person, media FROM operations WHERE id = ?", (operation,)
+            local_now = (now or datetime.now(self.timezone)).astimezone(self.timezone)
+            day = local_now.date()
+            used, = db.execute(
+                "SELECT count(*) FROM operations WHERE person = ? AND day = ? AND charged = 1",
+                (person, day.isoformat()),
             ).fetchone()
-            if previous:
-                if previous != (person, media):
-                    raise OperationConflict
-                return
-
-            day = (now or datetime.now(self.timezone)).astimezone(self.timezone).date().isoformat()
-            if limit is not None:
-                used, = db.execute(
-                    "SELECT count(*) FROM operations WHERE person = ? AND day = ? AND charged = 1",
-                    (person, day),
-                ).fetchone()
-                if used >= limit:
-                    raise LimitReached
+            if used >= limit:
+                midnight = datetime.combine(day + timedelta(days=1), time.min, tzinfo=self.timezone)
+                raise LimitReached(max(1, ceil(midnight.timestamp() - local_now.timestamp())))
             db.execute(
                 "INSERT INTO operations (id, person, media, day, charged) VALUES (?, ?, ?, ?, ?)",
-                (operation, person, media, day, int(limit is not None)),
+                (uuid4().hex, person, "", day.isoformat(), 1),
             )
 
     def save_downloads(self, releases: list[Release]) -> list[str]:
