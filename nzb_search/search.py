@@ -184,7 +184,7 @@ def plan_queries(media: Media) -> list[dict[str, str]]:
 
     def add(query: Mapping[str, Any]) -> None:
         clean = {key: str(val) for key, val in query.items() if val is not None and str(val) != ""}
-        clean["cat"] = category
+        clean.setdefault("cat", category)
         if clean not in params:
             params.append(clean)
 
@@ -232,9 +232,14 @@ def plan_queries(media: Media) -> list[dict[str, str]]:
     def add_text(title: str) -> None:
         add({"t": "search", "q": title})
 
-    def add_numbered(title: str) -> None:
+    def add_numbered(title: str, *, primary: bool = False) -> None:
         if media.kind == "movie":
-            add_text(f"{title} {media.year}" if media.year else title)
+            if primary and media.year:
+                # Some movie releases are filed under TV/HD. Include that
+                # category in the specific title-and-year query only.
+                add({"t": "search", "q": f"{title} {media.year}", "cat": "2000,5040"})
+            else:
+                add_text(f"{title} {media.year}" if media.year else title)
             counterpart = _part_number_alias(title)
             if counterpart:
                 add_text(f"{counterpart} {media.year}" if media.year else counterpart)
@@ -248,7 +253,7 @@ def plan_queries(media: Media) -> list[dict[str, str]]:
     # Text queries also find releases that the indexer has not linked to an ID.
     primary = _plain_title(media.titles[0]) if media.titles else None
     if primary:
-        add_numbered(primary)
+        add_numbered(primary, primary=True)
     if id_fields:
         add_structured(*id_fields[0])
 

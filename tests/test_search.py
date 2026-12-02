@@ -122,6 +122,7 @@ class CoverageFixtures(unittest.TestCase):
         })
         queries = plan_queries(media)
         self.assertEqual([query["q"] for query in queries[:2]], ["Dune Part Two 2024", "Dune Part 2 2024"])
+        self.assertEqual([query["cat"] for query in queries], ["2000,5040", "2000", "2000", "2000", "2000"])
         release = Release(1, "Fixture", "ldo", "https://one/ldo",
                           "Dune.Part.2.2024.GERMAN.720P.AC3.WEBRip.H265-LDO", 1234)
         other_part = Release(1, "Fixture", "other", "https://one/other",
@@ -129,6 +130,15 @@ class CoverageFixtures(unittest.TestCase):
         feed = {"Dune Part 2 2024": [release, other_part]}
         self.assertEqual(merge_releases(media, (feed.get(query.get("q"), []) for query in queries[:2])),
                          [release])
+
+    def test_primary_movie_query_can_recover_release_filed_as_tv_hd(self):
+        media = parse_media({
+            "id": "tt15239678", "kind": "movie", "titles": ["Dune: Part Two"], "year": 2024,
+        })
+        release = Release(1, "Fixture", "tv-hd", "https://one/tv-hd", "Dune - Part Two (2024)", 14310276565)
+        feeds = {("Dune Part Two 2024", "2000,5040"): [release]}
+        batches = (feeds.get((query.get("q"), query["cat"]), []) for query in plan_queries(media))
+        self.assertEqual(merge_releases(media, batches), [release])
 
     def test_numeric_part_gets_spelled_out_movie_variant(self):
         media = parse_media({

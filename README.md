@@ -25,7 +25,7 @@ Die Bridge stellt einen Newznab-Endpunkt für das offizielle AIOStreams-Image be
 
 Die Bridge nutzt standardmäßig Cinemeta für IMDb-Metadaten. Setze optional `NZB_TMDB_TOKEN` für zusätzliche Übersetzungen und Alternativtitel oder zur Auflösung von TMDb-IDs. Bei fehlenden Metadaten sind strukturierte ID-Abfragen weiterhin möglich. Titelvarianten und die Zuordnung unmarkierter Releases können dann fehlen. Der Prowlarr-API-Key bleibt in der Bridge. Das SQLite-Volume hält Zähler und NZB-Abruf-Zuordnungen über Neustarts hinweg fest.
 
-Für Indexer mit großen Treffermengen fragt die Bridge standardmäßig bis zu zwei Seiten à 250 Treffer pro Suchvariante ab. Die primäre Titelsuche und bei Serien die Suche nach der Staffel laufen früh im Suchbudget. Der Newznab-Endpunkt liefert bis zu 500 zusammengeführte Ergebnisse pro Antwort. Falls deine `.env` noch `NZB_PAGE_SIZE=50` setzt, verwende `250` oder die vom Indexer unterstützte Seitengröße.
+Für Indexer mit großen Treffermengen fragt die Bridge standardmäßig bis zu zwei Seiten à 250 Treffer pro Suchvariante ab. Die primäre Titelsuche und bei Serien die Suche nach der Staffel laufen früh im Suchbudget. Bei der primären Filmsuche mit Titel und Jahr fragt sie Film und TV-HD gemeinsam ab, um falsch kategorisierte Filme zu finden. Der Newznab-Endpunkt liefert bis zu 500 zusammengeführte Ergebnisse pro Antwort. Falls deine `.env` noch `NZB_PAGE_SIZE=50` setzt, verwende `250` oder die vom Indexer unterstützte Seitengröße.
 
 Für die Übernahme eines früheren Datenvolumes behalte die Namen der Personen in `people.json` bei, ersetze `accounts` durch `api_key` und entferne den alten gemeinsamen Token aus der Bridge-Konfiguration. Dieselben Personennamen behalten ihre Tagesbuchungen.
 
