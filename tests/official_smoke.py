@@ -15,7 +15,10 @@ AIOSTREAMS_URL = "http://aiostreams:3000"
 
 
 def docker(*args, **kwargs):
-    return subprocess.run(("docker", *args), check=True, text=True, **kwargs)
+    result = subprocess.run(("docker", *args), text=True, **kwargs)
+    if result.returncode:
+        raise RuntimeError(f"docker {args[0]} exited with status {result.returncode}")
+    return result
 
 
 def run(container, network, alias, image, *, env=None, mounts=(), command=()):

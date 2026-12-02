@@ -28,6 +28,8 @@ jobs:
         run: python -m unittest discover -s tests -v
       - name: Build gateway image
         run: docker build -t nzb-search:local .
+      - name: Pull official AIOStreams image
+        run: docker pull ghcr.io/viren070/aiostreams:v2.38.1
       - name: Exercise two API keys with official AIOStreams
         env:
           AIOSTREAMS_IMAGE: ghcr.io/viren070/aiostreams:v2.38.1
