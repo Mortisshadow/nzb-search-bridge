@@ -391,32 +391,82 @@ index dc23778..16277c5 100644
          );
 diff --git a/packages/core/src/usenet/integration/managed-search.test.ts b/packages/core/src/usenet/integration/managed-search.test.ts
 new file mode 100644
-index 0000000..945c09b
+index 0000000..f63f01e
 --- /dev/null
 +++ b/packages/core/src/usenet/integration/managed-search.test.ts
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,73 @@
 +import assert from 'node:assert/strict';
++import { once } from 'node:events';
++import { createServer } from 'node:http';
 +import { test } from 'node:test';
 +import '../../index.js';
-+import { selectStreamFile } from './library.js';
++import { settingsStore } from '../../config/index.js';
++import { SettingsRepository } from '../../db/repositories/settings.js';
++import { installPrivateAddressGuard } from '../../utils/http/private-addresses.js';
++import { fetchNzb, parseNzbCached, selectStreamFile } from './library.js';
 +
-+test('plays the requested episode from a Staffelpack', async () => {
-+  const title = 'Example.Show.S02.COMPLETE.1080p.WEB-DL';
-+  const selected = await selectStreamFile(
-+    {
-+      type: 'usenet',
-+      nzb: 'http://nzb-search:8080/nzb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.nzb',
-+      hash: 'synthetic-pack',
-+      filename: title,
-+      metadata: { titles: ['Example Show'], season: 2, episode: 7 },
-+    },
-+    title,
-+    [
-+      { index: 0, name: 'Example.Show.S02E06.mkv', size: 2_000_000_000 },
-+      { index: 1, name: 'Example.Show.S02E07.mkv', size: 1_000_000_000 },
-+    ]
-+  );
-+  assert.equal(selected?.index, 1);
++const grabPath = '/nzb/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.nzb';
++const title = 'Example.Show.S02.COMPLETE.1080p.WEB-DL';
++const xml = `<?xml version="1.0" encoding="UTF-8"?>
++<nzb xmlns="http://www.newzbin.com/DTD/2003/nzb">
++  <file poster="test" date="1750000000" subject="Example.Show.S02E06.mkv">
++    <groups><group>alt.binaries.test</group></groups>
++    <segments><segment bytes="2000000" number="1">episode6@example.invalid</segment></segments>
++  </file>
++  <file poster="test" date="1750000000" subject="Example.Show.S02E07.mkv">
++    <groups><group>alt.binaries.test</group></groups>
++    <segments><segment bytes="1000000" number="1">episode7@example.invalid</segment></segments>
++  </file>
++</nzb>`;
++
++test('grabs a season pack via the native NZB downloader and selects the requested episode', async (context) => {
++  context.mock.method(SettingsRepository, 'getVersion', async () => 0);
++  context.mock.method(SettingsRepository, 'getAll', async () => []);
++  await settingsStore.initialise();
++
++  let grabs = 0;
++  const gateway = createServer((request, response) => {
++    if (request.url !== grabPath) {
++      response.writeHead(404).end();
++      return;
++    }
++    grabs++;
++    response.writeHead(200, { 'Content-Type': 'application/x-nzb' }).end(xml);
++  });
++  gateway.listen(0, '127.0.0.1');
++  await once(gateway, 'listening');
++  const address = gateway.address();
++  assert.ok(address && typeof address !== 'string');
++  process.env.NZB_SEARCH_URL = `http://127.0.0.1:${address.port}`;
++  installPrivateAddressGuard();
++
++  try {
++    const url = `${process.env.NZB_SEARCH_URL}${grabPath}`;
++    const hash = 'synthetic-pack';
++    const parsed = await parseNzbCached(hash, await fetchNzb(url));
++    assert.equal(grabs, 1);
++    assert.equal(parsed.files.length, 2);
++    const selected = await selectStreamFile(
++      {
++        type: 'usenet',
++        nzb: url,
++        hash,
++        filename: title,
++        metadata: { titles: ['Example Show'], season: 2, episode: 7 },
++      },
++      title,
++      parsed.files.map((file, index) => ({
++        index,
++        name: file.filename,
++        size: file.encodedSize,
++      }))
++    );
++    assert.equal(selected?.name, 'Example.Show.S02E07.mkv');
++  } finally {
++    gateway.closeAllConnections();
++    await new Promise<void>((resolve) => gateway.close(() => resolve()));
++    delete process.env.NZB_SEARCH_URL;
++  }
 +});
 diff --git a/packages/core/src/utils/http/private-addresses.ts b/packages/core/src/utils/http/private-addresses.ts
 index eafb0d1..bc3ec53 100644

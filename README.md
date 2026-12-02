@@ -31,7 +31,7 @@ Die Bridge ist eigenständig implementiert. Die Auslieferung des gepatchten AIOS
 
 ## Verifikation
 
-GitHub Actions führt die Python-Tests mit simulierten Indexern aus und baut das Gateway-Image. Ein eigener Job prüft den Patch am gepinnten AIOStreams-Quellstand, testet AIOStreams' Dateiauswahl für zwei simulierte Pack-Dateien und baut das angepasste Image. Der HTTP-Durchstich prüft Episoden- und Staffelpacktreffer, Pagination, Dubletten, das personenbezogene Tageslimit über Gerätegrenzen hinweg, Parallelität, den Neustart und einen NZB-Download über eine zufällige URL.
+GitHub Actions führt die Python-Tests mit simulierten Indexern aus und baut das Gateway-Image. Ein eigener Job prüft den Patch am gepinnten AIOStreams-Quellstand und baut das angepasste Image. Dabei ruft AIOStreams ein simuliertes Staffelpack über seine native NZB-Downloadfunktion ab, parst die NZB-Datei und wählt die angefragte Episode. Der HTTP-Durchstich der Bridge prüft Episoden- und Staffelpacktreffer, Pagination, Dubletten, das personenbezogene Tageslimit über Gerätegrenzen hinweg, Parallelität, den Neustart und einen NZB-Download über eine zufällige URL.
 
 Für den gemeinsamen Live-Test genügen als Startgröße eine x86-64 LXC mit Ubuntu 24.04, 2 vCPU, 4 GiB RAM und 20 GiB freiem Speicher für Images und Zustand. Dazu kommen Docker Engine mit Compose und die Berechtigung, Container und ein Bridge-Netz zu betreiben. Der Host braucht Netzwerkzugriff auf GitHub-Artefakte, Prowlarr, die Indexer-Downloadhosts, AIOStreams-Metadatenquellen und den NNTP-Provider. Voraussetzung für den Wiedergabetest sind die vorhandenen AIOStreams- und Prowlarr-Einstellungen, ein NNTP-Testkonto sowie eine Episode mit einem nachweislich vollständigen Staffelpack. Build-Ressourcen stellt GitHub Actions.
 
