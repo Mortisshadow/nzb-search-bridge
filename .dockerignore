@@ -1,0 +1,4 @@
+**
+!nzb_search/
+!nzb_search/*.py
+!Dockerfile

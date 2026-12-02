@@ -1,0 +1,379 @@
+diff --git a/packages/core/src/builtins/newznab/addon.ts b/packages/core/src/builtins/newznab/addon.ts
+index d65b70e..20887e7 100644
+--- a/packages/core/src/builtins/newznab/addon.ts
++++ b/packages/core/src/builtins/newznab/addon.ts
+@@ -27,6 +27,11 @@ export const NewznabAddonConfigSchema = NabAddonConfigSchema.extend({
+ });
+ export type NewznabAddonConfig = z.infer<typeof NewznabAddonConfigSchema>;
+ 
++export type NewznabSearchOverride = (
++  parsedId: ParsedId,
++  metadata: SearchMetadata
++) => Promise<NZB[]>;
++
+ // Addon class
+ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+   readonly name = 'Newznab';
+@@ -34,7 +39,11 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+   readonly id = 'newznab';
+   readonly logger = logger;
+   readonly api: NewznabApi;
+-  constructor(userData: NewznabAddonConfig, clientIp?: string) {
++  constructor(
++    userData: NewznabAddonConfig,
++    clientIp?: string,
++    private readonly searchOverride?: NewznabSearchOverride
++  ) {
+     super(userData, NewznabAddonConfigSchema, clientIp);
+ 
+     if (
+@@ -63,6 +72,10 @@ export class NewznabAddon extends BaseNabAddon<NewznabAddonConfig, NewznabApi> {
+ 
+   protected async _searchNzbs(parsedId: ParsedId): Promise<NZB[]> {
+     const metadata = await this.getSearchMetadata();
++    if (this.searchOverride) return this.searchOverride(parsedId, metadata);
++    if (this.userData.url === process.env.NZB_SEARCH_URL) {
++      throw new Error('Managed search is unavailable');
++    }
+     const { results, meta } = await this.performSearch(parsedId, metadata);
+     const seenNzbs = new Set<string>();
+ 
+diff --git a/packages/core/src/builtins/newznab/managed.ts b/packages/core/src/builtins/newznab/managed.ts
+new file mode 100644
+index 0000000..c115671
+--- /dev/null
++++ b/packages/core/src/builtins/newznab/managed.ts
+@@ -0,0 +1,12 @@
++import type { Addon } from '../../db/schemas.js';
++
++/** True only for Newznab instances explicitly pointed at the managed search gateway. */
++export function isManagedNewznab(addon: Addon): boolean {
++  const endpoint = process.env.NZB_SEARCH_URL;
++  return (
++    typeof endpoint === 'string' &&
++    endpoint.length > 0 &&
++    addon.preset.type === 'newznab' &&
++    addon.preset.options.api?.url === endpoint
++  );
++}
+diff --git a/packages/core/src/main/resources.ts b/packages/core/src/main/resources.ts
+index c61a311..5d7fe76 100644
+--- a/packages/core/src/main/resources.ts
++++ b/packages/core/src/main/resources.ts
+@@ -1,4 +1,6 @@
+ import pLimit from 'p-limit';
++import { randomUUID } from 'node:crypto';
++import { isManagedNewznab } from '../builtins/newznab/managed.js';
+ import {
+   Cache,
+   createLogger,
+@@ -717,7 +719,18 @@ export async function getStreams(
+   const statistics: { title: string; description: string; forced?: boolean }[] =
+     [];
+ 
+-  const supportedAddons = getAddonsForResource(ctx, 'stream', type, id);
++  const allSupportedAddons = getAddonsForResource(ctx, 'stream', type, id);
++  const managedAddons = allSupportedAddons.filter(isManagedNewznab);
++  // The bridge is a foreground, per-person search. Never let a background
++  // precache or anonymous/technical request fall through to ordinary Newznab.
++  const supportedAddons = allSupportedAddons.filter(
++    (addon) =>
++      !isManagedNewznab(addon) || (!preCaching && !!ctx.userData.uuid)
++  );
++  const managedSearchContext =
++    !preCaching && ctx.userData.uuid && managedAddons.length > 0
++      ? { person: ctx.userData.uuid, operation: randomUUID() }
++      : undefined;
+ 
+   logger.debug(
+     {
+@@ -731,7 +744,8 @@ export async function getStreams(
+   ctx.streamContext = context;
+ 
+   const pipelineTtl = appConfig.resources.cache.pipeline.ttl;
+-  const usePipelineCache = !preCaching && pipelineTtl > 0;
++  const usePipelineCache =
++    !preCaching && pipelineTtl > 0 && managedAddons.length === 0;
+   // Hash the full userData: it captures everything the pipeline output depends
+   // on
+   let pipelineCacheKey = '';
+@@ -764,7 +778,7 @@ export async function getStreams(
+     statistics: addonStatistics,
+     dispositions,
+     mediaInfoMs: fetcherMediaInfoMs,
+-  } = await ctx.fetcher.fetch(supportedAddons, context);
++  } = await ctx.fetcher.fetch(supportedAddons, context, managedSearchContext);
+   const fetchMs = Date.now() - fetchStart;
+ 
+   if (
+diff --git a/packages/core/src/main/wrapper.ts b/packages/core/src/main/wrapper.ts
+index 7af1db1..b111e69 100644
+--- a/packages/core/src/main/wrapper.ts
++++ b/packages/core/src/main/wrapper.ts
+@@ -41,6 +41,7 @@ import {
+   RequestOptions,
+   DistributedLock,
+   requestLockType,
++  fromUrlSafeBase64,
+ } from '../utils/index.js';
+ import { Preset, PresetManager } from '../presets/index.js';
+ import {
+@@ -51,6 +52,20 @@ import {
+   type AnalyticsErrorStage,
+ } from '../analytics/index.js';
+ import { z } from 'zod';
++import {
++  NewznabAddon,
++  type NewznabAddonConfig,
++} from '../builtins/newznab/addon.js';
++import { parseNabParsedFileInfo } from '../builtins/base/nab/addon.js';
++import { isManagedNewznab } from '../builtins/newznab/managed.js';
++import { hashNzbUrl, type NZB } from '../debrid/utils.js';
++import type { ParsedId } from '../utils/id-parser.js';
++import type { SearchMetadata } from '../builtins/base/debrid.js';
++
++export interface ManagedSearchRequestContext {
++  person: string;
++  operation: string;
++}
+ 
+ const logger = createLogger('wrappers');
+ 
+@@ -353,7 +368,17 @@ export class Wrapper {
+     return manifestCache.getOrRevalidate(cacheKey, fetchNow, refresh, ttl);
+   }
+ 
+-  async getStreams(type: string, id: string): Promise<ParsedStream[]> {
++  async getStreams(
++    type: string,
++    id: string,
++    managedSearchContext?: ManagedSearchRequestContext
++  ): Promise<ParsedStream[]> {
++    if (isManagedNewznab(this.addon)) {
++      if (!managedSearchContext?.person || !managedSearchContext.operation) {
++        throw new Error('Managed search is unavailable');
++      }
++      return this.getManagedNewznabStreams(type, id, managedSearchContext);
++    }
+     const validator = (data: any): Stream[] => {
+       return this.validateArray(data.streams, StreamSchema, 'streams');
+     };
+@@ -426,6 +451,182 @@ export class Wrapper {
+     }
+   }
+ 
++  private async getManagedNewznabStreams(
++    type: string,
++    id: string,
++    context: ManagedSearchRequestContext
++  ): Promise<ParsedStream[]> {
++    const endpoint = process.env.NZB_SEARCH_URL;
++    const token = process.env.NZB_SEARCH_TOKEN;
++    if (!endpoint || !token) {
++      throw new Error('Managed search is unavailable');
++    }
++
++    let config: NewznabAddonConfig;
++    try {
++      const manifestPath = new URL(this.manifestUrl).pathname;
++      const segments = manifestPath.split('/').filter(Boolean);
++      const manifestIndex = segments.lastIndexOf('manifest.json');
++      const encodedConfig = segments[manifestIndex - 1];
++      if (!encodedConfig) throw new Error('missing config');
++      config = JSON.parse(
++        fromUrlSafeBase64(encodedConfig)
++      ) as NewznabAddonConfig;
++    } catch {
++      throw new Error('Managed search is unavailable');
++    }
++
++    // Managed searches can only flow through AIOStreams' own Usenet engine.
++    const engineServices =
++      config.services?.filter((service) => service.id === 'aiostreams') ??
++      [];
++    if (engineServices.length === 0) {
++      throw new Error('Managed search is unavailable');
++    }
++    config.services = engineServices;
++
++    const searchOverride = async (
++      parsedId: ParsedId,
++      metadata: SearchMetadata
++    ): Promise<NZB[]> => {
++      const media = {
++        id: parsedId.fullId,
++        kind: parsedId.mediaType === 'movie' ? 'movie' : 'series',
++        titles: [
++          ...new Set(
++            [metadata.primaryTitle, ...(metadata.sceneTitles ?? []), ...metadata.titles]
++              .filter((value): value is string => !!value)
++          ),
++        ],
++        year: metadata.year,
++        imdbId: metadata.imdbId || undefined,
++        tmdbId: metadata.tmdbId || undefined,
++        tvdbId: metadata.tvdbId || undefined,
++        season: metadata.season,
++        episode: metadata.episode,
++        tvdbSeason: metadata.tvdbSeason,
++        tvdbEpisode: metadata.tvdbEpisode,
++        anime: metadata.isAnime,
++        absoluteEpisode: metadata.absoluteEpisode,
++        relativeAbsoluteEpisode: metadata.relativeAbsoluteEpisode,
++        episodeAirDate: metadata.isDateBased ? metadata.episodeAirDate : undefined,
++      };
++      try {
++        const response = await fetch(
++          `${endpoint.replace(/\/+$/, '')}/v1/search`,
++          {
++            method: 'POST',
++            redirect: 'error',
++            signal: AbortSignal.timeout(Math.max(1, this.addon.timeout)),
++            headers: {
++              Authorization: `Bearer ${token}`,
++              'Content-Type': 'application/json',
++            },
++            body: JSON.stringify({
++              person: context.person,
++              operation: context.operation,
++              media,
++            }),
++          }
++        );
++        if (response.status === 429) {
++          throw new Error('Daily search limit reached');
++        }
++        if (!response.ok) {
++          throw new Error('Managed search is unavailable');
++        }
++        const body: unknown = await response.json();
++        if (
++          !body ||
++          typeof body !== 'object' ||
++          !Array.isArray((body as any).results)
++        ) {
++          throw new Error('Managed search is unavailable');
++        }
++        const grabBase = process.env.NZB_GRAB_URL || endpoint;
++        const allowedOrigins = new Set([
++          new URL(endpoint).origin,
++          new URL(grabBase).origin,
++        ]);
++        const results: NZB[] = [];
++        for (const item of (body as any).results) {
++          if (
++            !item ||
++            typeof item !== 'object' ||
++            typeof item.title !== 'string' ||
++            typeof item.url !== 'string'
++          ) {
++            continue;
++          }
++          let nzbUrl: URL;
++          try {
++            nzbUrl = new URL(item.url, grabBase);
++          } catch {
++            continue;
++          }
++          if (
++            !['http:', 'https:'].includes(nzbUrl.protocol) ||
++            nzbUrl.username ||
++            nzbUrl.password ||
++            !allowedOrigins.has(nzbUrl.origin) ||
++            !/^\/nzb\/[A-Za-z0-9_-]{32}\.nzb$/.test(nzbUrl.pathname) ||
++            nzbUrl.search ||
++            nzbUrl.hash
++          ) {
++            continue;
++          }
++          const size =
++            typeof item.size === 'number' &&
++            Number.isFinite(item.size) &&
++            item.size >= 0
++              ? item.size
++              : 0;
++          results.push({
++            type: 'usenet',
++            hash: hashNzbUrl(nzbUrl.toString()),
++            nzb: nzbUrl.toString(),
++            title: item.title,
++            size,
++            indexer:
++              typeof item.indexer === 'string'
++                ? item.indexer
++                : 'AIOStreams Search',
++            age:
++              typeof item.ageHours === 'number' &&
++              Number.isFinite(item.ageHours) &&
++              item.ageHours >= 0
++                ? item.ageHours
++                : undefined,
++            parsedMediaInfo: parseNabParsedFileInfo({
++              audioLanguages: Array.isArray(item.audioLanguages)
++                ? item.audioLanguages.join(',')
++                : undefined,
++              subtitleLanguages: Array.isArray(item.subtitleLanguages)
++                ? item.subtitleLanguages.join(',')
++                : undefined,
++            }),
++          });
++        }
++        return results;
++      } catch (error) {
++        if (
++          error instanceof Error &&
++          error.message === 'Daily search limit reached'
++        ) {
++          throw error;
++        }
++        throw new Error('Managed search is unavailable');
++      }
++    };
++
++    const addon = new NewznabAddon(config, this.addon.ip, searchOverride);
++    const streams = await addon.getStreams(type, id);
++    const parser = new (this.preset.getParser())(this.addon);
++    return streams
++      .flatMap((stream) => parser.parse(stream))
++      .filter((stream): stream is ParsedStream => !('skip' in stream) || !stream.skip);
++  }
++
+   async getCatalog(
+     type: string,
+     id: string,
+diff --git a/packages/core/src/streams/fetcher.ts b/packages/core/src/streams/fetcher.ts
+index dc23778..16277c5 100644
+--- a/packages/core/src/streams/fetcher.ts
++++ b/packages/core/src/streams/fetcher.ts
+@@ -5,7 +5,7 @@ import {
+   getAddonName,
+   getTimeTakenSincePoint,
+ } from '../utils/index.js';
+-import { Wrapper } from '../main/wrapper.js';
++import { Wrapper, type ManagedSearchRequestContext } from '../main/wrapper.js';
+ import {
+   ExitConditionEvaluator,
+   GroupConditionEvaluator,
+@@ -68,7 +68,8 @@ class StreamFetcher {
+ 
+   public async fetch(
+     addons: Addon[],
+-    context: StreamContext
++    context: StreamContext,
++    managedSearchContext?: ManagedSearchRequestContext
+   ): Promise<{
+     streams: ParsedStream[];
+     errors: {
+@@ -143,7 +144,11 @@ class StreamFetcher {
+       const start = Date.now();
+ 
+       try {
+-        const streams = await new Wrapper(addon).getStreams(type, id);
++        const streams = await new Wrapper(addon).getStreams(
++          type,
++          id,
++          managedSearchContext
++        );
+         const errorStreams = streams.filter(
+           (s) => s.type === constants.ERROR_STREAM_TYPE
+         );

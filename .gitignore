@@ -1,0 +1,6 @@
+.env
+people.json
+__pycache__/
+*.py[cod]
+*.sqlite3*
+data/

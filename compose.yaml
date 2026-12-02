@@ -1,0 +1,23 @@
+services:
+  nzb-search:
+    image: nzb-search:local
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - quota:/data
+      - ./people.json:/config/people.json:ro
+    networks:
+      - media
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz', timeout=2).close()"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  quota:
+
+networks:
+  media:
+    external: true
+    name: ${MEDIA_NETWORK:-media}
