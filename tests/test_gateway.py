@@ -63,10 +63,13 @@ class FixtureProwlarr:
         self.cap_calls = []
         self.downloads = []
         self.fail_search = False
+        self.fail_caps = False
         self.second_indexer_query_only = False
 
     def capabilities(self, indexer_id):
         self.cap_calls.append(indexer_id)
+        if self.fail_caps:
+            raise UpstreamError(SECRET)
         fields = {"search": frozenset({"q"})}
         if not (indexer_id == 2 and self.second_indexer_query_only):
             fields.update({
@@ -173,11 +176,12 @@ class GatewayTests(unittest.TestCase):
         self.assertEqual(ET.fromstring(film).findtext("channel/item/title"), FILM)
         self.assertEqual(self.ledger(), {"limited": 1})
 
-        status, body = self.newznab(TV_QUERY, limit=2)
+        status, body = self.newznab(TV_QUERY, limit=3)
         self.assertEqual(status, 200)
         channel = ET.fromstring(body).find("channel")
-        self.assertEqual(channel.find(RESPONSE).attrib, {"offset": "0", "total": "3"})
-        self.assertEqual({item.findtext("title") for item in channel.findall("item")}, {EPISODE, ALT})
+        self.assertEqual(channel.find(RESPONSE).attrib, {"offset": "0", "total": "4"})
+        self.assertEqual([item.findtext("title") for item in channel.findall("item")], [EPISODE, EPISODE, ALT])
+        self.assertEqual(len({item.findtext("link") for item in channel.findall("item")}), 3)
         self.assertEqual(self.ledger(), {"limited": 2})
         self.assertTrue(any(offset == 1 for _, _, offset in self.upstream.calls))
         self.assertTrue(any(params.get("q", "").endswith("S02") for _, params, _ in self.upstream.calls))
@@ -187,7 +191,7 @@ class GatewayTests(unittest.TestCase):
         self.assertNotIn(b"apikey", body)
 
         calls = len(self.upstream.calls)
-        status, body = self.newznab(TV_QUERY, limit=2, offset=2)
+        status, body = self.newznab(TV_QUERY, limit=3, offset=3)
         self.assertEqual(status, 200)
         item = ET.fromstring(body).find("channel/item")
         self.assertEqual(item.findtext("title"), PACK)
@@ -239,6 +243,13 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(caps.find("tv-search").get("available"), "no")
         self.assertCountEqual(self.upstream.cap_calls, [1, 2])
         self.assertEqual(self.upstream.calls, [])
+        self.assertEqual(self.ledger(), {})
+
+    def test_caps_fail_when_no_indexer_can_be_contacted(self):
+        self.upstream.fail_caps = True
+        status, response = self.newznab({"t": "caps"}, key=None)
+        self.assertEqual(status, 502)
+        self.assertNotIn(SECRET.encode(), response)
         self.assertEqual(self.ledger(), {})
 
     def test_baseline_keeps_native_fields_and_survives_metadata_failure(self):

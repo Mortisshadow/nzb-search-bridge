@@ -13,13 +13,11 @@ from urllib.parse import urlsplit
 from .config import Settings, key_digest
 from .metadata import MetadataError, MetadataResolver
 from .newznab import (
-    CAPS, MAX_LIMIT, SUPPORTED_SEARCH_PARAMS, NewznabError, NewznabRequest,
+    MAX_LIMIT, SUPPORTED_SEARCH_PARAMS, NewznabError, NewznabRequest,
     error_xml, parse_request, render_caps, rss,
 )
 from .prowlarr import Page, Prowlarr, UpstreamError
-from .search import (
-    Release, deduplicate_releases, merge_releases, plan_supplements, supplement_relevance,
-)
+from .search import Release, deduplicate_releases, merge_releases, plan_supplements
 from .state import LimitReached, State
 
 
@@ -80,7 +78,7 @@ class SearchService:
 
             supported = [caps for caps, _ in self.indexer_caps.values()]
             if not supported:
-                return CAPS
+                raise RequestError(502, 900, "Indexer capabilities unavailable")
             common = {}
             for kind, allowed in SUPPORTED_SEARCH_PARAMS.items():
                 fields = allowed.intersection(*(caps.get(kind, frozenset()) for caps in supported))
@@ -130,11 +128,19 @@ class SearchService:
         baseline = self._fetch_pages([request.upstream_params], deadline, request.limit, 1)
         if not baseline:
             raise RequestError(502, 900, "Indexers unavailable")
-        native = [release for page in baseline for release in page.releases]
-        additional = []
+        native_by_url = {}
+        for page in baseline:
+            for release in page.releases:
+                native_by_url.setdefault(release.download_url, release)
+        native = list(native_by_url.values())
         if request.ids and self.settings.variants > 1:
             additional = self._supplements(request, native, deadline)
-        return self._render_results(deduplicate_releases([*native, *additional]))
+            # Keep distinct native NZB URLs even when the titles and sizes are identical.
+            unique_releases = deduplicate_releases(native + additional)
+            native.extend(
+                release for release in unique_releases if release.download_url not in native_by_url
+            )
+        return self._render_results(native)
 
     def _supplements(self, request: NewznabRequest, native: list[Release], deadline: float) -> list[Release]:
         if time.monotonic() >= deadline:
@@ -160,7 +166,7 @@ class SearchService:
         if category := request.upstream_params.get("cat"):
             variants = [dict(variant, cat=category) for variant in variants]
         pages = self._fetch_pages(variants, deadline, self.settings.page_size, self.settings.pages)
-        return merge_releases(media, (page.releases for page in pages), relevance=supplement_relevance)
+        return merge_releases(media, (page.releases for page in pages))
 
     def _fetch_pages(
         self, variants: list[dict[str, str]], deadline: float, limit: int, max_pages: int,

@@ -20,12 +20,14 @@ Die Bridge stellt einen Newznab-Endpunkt für das offizielle AIOStreams-Image be
    | Use Multiple Instances | Aus |
    | Timeout | Zum Beispiel 30.000 ms für das Beispiel mit 4 s Metadaten- und 18 s Suchbudget |
 
-   Lass den optionalen Zyclops-Proxy am Bridge-Preset ausgeschaltet, damit die Anfrage direkt zur Bridge geht. Schalte **Precache Next Episode** in limitierten Profilen aus, wenn die automatische Suche nach der nächsten Folge das Limit nicht verwenden soll. Bei gesperrten privaten Adressen in AIOStreams muss der Bridge-Ursprung für AIOStreams erreichbar sein. [Newznab-Preset](https://github.com/Viren070/AIOStreams/blob/v2.38.1/packages/core/src/presets/newznab.ts#L328-L378).
+   Lass den optionalen Zyclops-Proxy am Bridge-Preset ausgeschaltet, damit die Anfrage direkt zur Bridge geht. Schalte **Precache Next Episode** in limitierten Profilen aus, wenn die automatische Suche nach der nächsten Folge das Limit nicht verwenden soll. Für den internen Docker-Namen muss AIOStreams private URLs zulassen. Setze auf deiner eigenen vertrauenswürdigen AIOStreams-Instanz bei Bedarf `ALLOW_PRIVATE_URLS=true` und starte AIOStreams neu. [Newznab-Preset](https://github.com/Viren070/AIOStreams/blob/v2.38.1/packages/core/src/presets/newznab.ts#L328-L378)
 5. Teste den Newznab-Preset mit **Test Connection** und rufe anschließend je einen Film und eine Serienfolge auf. Prüfe, dass ein angezeigter NZB über den Wiedergabedienst **AIOStreams** geöffnet wird. Lade bei späteren AIOStreams-Updates das offizielle Image wie gewohnt. Für ein Bridge-Update importiere das neue Artefakt mit `docker load` und führe `docker compose up -d` im selben Verzeichnis aus. Das bestehende Datenvolume und die unveränderten Personennamen behalten die Tageszähler und NZB-Zuordnungen.
 
 Die Bridge nutzt standardmäßig Cinemeta für IMDb-Metadaten. Sie kann eine in den nativen Indexer-Treffern gemeinsam ausgewiesene TVDB-/IMDb- oder TMDb-/IMDb-Zuordnung für die Auflösung verwenden. Setze optional `NZB_TMDB_TOKEN` für deutsche Übersetzungen und Alternativtitel sowie für die Auflösung von TVDB- oder TMDb-IDs ohne passende IMDb-Zuordnung im Feed. Native Treffer bleiben auch bei fehlenden Metadaten verfügbar. Der Prowlarr-API-Key liegt ausschließlich in der Bridge. Das SQLite-Volume hält Zähler und NZB-Abruf-Zuordnungen über Neustarts hinweg fest.
 
 Bei mehreren Indexern meldet die Bridge die gemeinsamen Newznab-Suchmöglichkeiten. Reine Textsuchen reicht sie direkt weiter. Die erste Seite der von AIOStreams gewählten Grundabfrage steht vor den Ergänzungen. Die Bridge fragt für Ergänzungen standardmäßig bis zu zwei Seiten à 250 Treffer pro Variante ab. Die Gesamtzahl der Varianten inklusive Grundabfrage ist durch `NZB_VARIANTS` begrenzt. Der Newznab-Endpunkt liefert bis zu 500 Ergebnisse pro Antwort und hält bis zu 1.000 Kandidaten je Suche für Folgeseiten vor. Falls deine `.env` noch `NZB_PAGE_SIZE=50` setzt, verwende `250` oder die vom Indexer unterstützte Seitengröße.
+
+Verwende bei Bedarf `REQUEST_HEADER_OVERRIDES=[nzb_grabs]:{sabnzbd}` in AIOStreams, wenn dein Indexer den SABnzbd-User-Agent für NZB-Abrufe erwartet. Die Einstellung gehört zur AIOStreams-Konfiguration.
 
 Für die Übernahme eines früheren Datenvolumes behalte die Namen der Personen in `people.json` bei, ersetze `accounts` durch `api_key` und entferne den alten gemeinsamen Token aus der Bridge-Konfiguration. Dieselben Personennamen behalten ihre Tagesbuchungen.
 
@@ -45,6 +47,6 @@ Das Limit gilt je Person und Kalendertag in `NZB_TIMEZONE`, standardmäßig `Eur
 
 ## Verifikation
 
-GitHub Actions baut das Gateway-Image, führt die Gateway-Tests mit simulierten Indexern aus und startet das unveränderte offizielle AIOStreams-Image. Der Durchstich verwendet zwei Nutzerkonfigurationen. Er prüft das Limit nach Film und Episode sowie den nativen Abruf und die Folgeauswahl mit einem simulierten NNTP-Server.
+GitHub Actions baut das Gateway-Image, prüft es mit simulierten Indexern und startet das unveränderte offizielle AIOStreams-Image. Der Durchstich vergleicht den direkten Newznab-Preset mit zwei Bridge-Profilen. Er prüft native Basistreffer, ein zusätzliches deutsches Staffelpack, das Tageslimit sowie Abruf und Folgeauswahl mit einem simulierten NNTP-Server.
 
 Der Live-Abgleich gegen NZBRelay und AIOStreams mit echten Indexern und einem echten NNTP-Provider ist getrennt beschrieben. Für ihn ist eine x86-64 Linux-LXC mit 2 vCPU, 4 GiB RAM und 20 GiB Speicher eine geeignete Startgröße. Dazu kommen Docker mit Compose und die Berechtigung für Container und ein Bridge-Netz. Die LXC braucht Zugriff auf GitHub-Artefakte, Prowlarr, die Indexer-Downloadhosts, die Metadatenquellen und den NNTP-Provider. [Suchvergleich und Live-Prüfung](docs/suchvergleich.md).

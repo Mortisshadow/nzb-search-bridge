@@ -3,7 +3,7 @@
 import unittest
 
 from nzb_search.search import (
-    Release, deduplicate_releases, merge_releases, parse_media, plan_queries, plan_supplements,
+    Release, deduplicate_releases, merge_releases, parse_media, plan_supplements,
     supplement_relevance,
 )
 
@@ -26,37 +26,6 @@ class ParseMediaTests(unittest.TestCase):
             parse_media({"id": "1", "kind": "show", "titles": ["Name"]})
         with self.assertRaises(ValueError):
             parse_media({"id": "1", "kind": "series", "titles": ["Name"], "episode": 2})
-
-
-class PlanQueriesTests(unittest.TestCase):
-    def test_episode_and_pack_queries_are_adjacent_for_structured_and_text_search(self):
-        media = parse_media({
-            "id": "tvdb:42:2:7", "kind": "series", "titles": ["Example: Show", "Alias"],
-            "tvdbId": 42, "tvdbSeason": 2, "tvdbEpisode": 7,
-        })
-        queries = plan_queries(media)
-        self.assertEqual(queries[0]["q"], "Example Show S02E07")
-        self.assertEqual(queries[1]["q"], "Example Show S02")
-        self.assertEqual(queries[2]["tvdbid"], "42")
-        self.assertEqual((queries[2]["season"], queries[2]["ep"]), ("2", "7"))
-        self.assertEqual((queries[3]["season"], "ep" in queries[3]), ("2", False))
-        self.assertEqual(queries[4]["q"], "Alias S02E07")
-
-    def test_movie_and_anime_query_variants(self):
-        movie = parse_media({"id": "imdb:tt9", "kind": "movie", "titles": ["Example"], "year": 2021})
-        self.assertTrue(any(q.get("t") == "movie" and q.get("imdbid") == "9" for q in plan_queries(movie)))
-        self.assertTrue(any(q.get("q") == "Example 2021" for q in plan_queries(movie)))
-        anime = parse_media({
-            "id": "x", "kind": "series", "titles": ["星の旅：序章"], "season": 1,
-            "episode": 3, "anime": True, "absoluteEpisode": 15, "relativeAbsoluteEpisode": 5,
-            "episodeAirDate": "2026-11-03",
-        })
-        queries = [query["q"] for query in plan_queries(anime)]
-        self.assertEqual(queries[:2], ["星の旅 序章 S01E03", "星の旅 序章 S01"])
-        self.assertIn("星の旅 序章 2026 11 03", queries)
-        self.assertIn("星の旅 序章 15", queries)
-        self.assertIn("星の旅 序章 05", queries)
-        self.assertIn("星の旅 序章 Season 1", queries)
 
 
 class SupplementalSearchTests(unittest.TestCase):
@@ -83,14 +52,19 @@ class SupplementalSearchTests(unittest.TestCase):
         text_baseline = {"t": "search", "q": "My.Hero.Academia S06", "extended": "1"}
         self.assertNotIn("My Hero Academia S06", [q.get("q") for q in plan_supplements(self.anime, text_baseline)])
 
-    def test_movie_and_german_aliases_stay_high_in_the_plan(self):
-        movie = parse_media({
-            "id": "tt15239678", "kind": "movie", "titles": ["Dune: Part Two"], "year": 2024,
+    def test_uses_tvdb_coordinates_and_preserves_unicode_in_text_queries(self):
+        media = parse_media({
+            "id": "tvdb:42:2:7", "kind": "series", "titles": ["星の旅：序章"],
+            "tvdbSeason": 2, "tvdbEpisode": 7, "anime": True, "absoluteEpisode": 19,
+            "relativeAbsoluteEpisode": 8, "episodeAirDate": "2026-11-03",
         })
-        bridge_query = plan_supplements(movie, {"t": "movie", "imdbid": "15239678", "year": "2024"})[0]
-        self.assertEqual(bridge_query, {"t": "search", "q": "Dune Part Two 2024", "cat": "2000,5040"})
-        self.assertTrue(supplement_relevance(movie, self.release("Dune - Part Two (2024)")))
-        self.assertEqual(supplement_relevance(movie, self.release("Dune.Part.Two.1984.1080p")), 0)
+        baseline = {"t": "tvsearch", "tvdbid": "42", "season": "2026", "ep": "11/03"}
+        queries = [query["q"] for query in plan_supplements(media, baseline)]
+        self.assertEqual(queries[:3], ["星の旅 序章 S02E07", "星の旅 序章 2026 11 03", "星の旅 序章 S02"])
+        self.assertIn("星の旅 序章 19", queries)
+        self.assertIn("星の旅 序章 08", queries)
+
+    def test_german_aliases_stay_high_in_the_plan(self):
         media = parse_media({
             "id": "tt1", "kind": "series", "season": 2, "episode": 3,
             "titles": ["Example Show", "Other Alias"], "germanTitles": ["Beispielserie", "Andere Serie"],
@@ -110,7 +84,7 @@ class SupplementalSearchTests(unittest.TestCase):
         for release in releases:
             with self.subTest(release=release.guid):
                 self.assertGreater(supplement_relevance(self.anime, release), 0)
-        combined = merge_releases(self.anime, [releases], relevance=supplement_relevance)
+        combined = merge_releases(self.anime, [releases])
         self.assertEqual(set(combined), set(releases))
         self.assertEqual(combined[-1], releases[-1])
 
@@ -209,9 +183,11 @@ class CoverageFixtures(unittest.TestCase):
             "id": "tt15239678", "kind": "movie", "titles": ["Dune: Part Two"], "year": 2024,
         })
         release = Release(1, "Fixture", "tv-hd", "https://one/tv-hd", "Dune - Part Two (2024)", 14310276565)
-        feeds = {("Dune Part Two 2024", "2000,5040"): [release]}
-        queries = plan_queries(media)
-        self.assertEqual([query["cat"] for query in queries], ["2000,5040", "2000", "2000"])
+        wrong_year = Release(1, "Fixture", "remake", "https://one/remake", "Dune.Part.Two.1984.1080p", 5000)
+        feeds = {("Dune Part Two 2024", "2000,5040"): [release, wrong_year]}
+        baseline = {"t": "movie", "imdbid": "15239678", "year": "2024"}
+        queries = plan_supplements(media, baseline)
+        self.assertEqual(queries[0], {"t": "search", "q": "Dune Part Two 2024", "cat": "2000,5040"})
         batches = (feeds.get((query.get("q"), query["cat"]), []) for query in queries)
         self.assertEqual(merge_releases(media, batches), [release])
 
@@ -225,7 +201,8 @@ class CoverageFixtures(unittest.TestCase):
         pack = Release(1, "Fixture", "zerotwo", "https://one/zerotwo",
                        "Severance.2022.S02.German.DL.Atmos.1080p.ATVP.WEB.H264-ZeroTwo", 5000)
         feed = {"Severance S02E03": [episode], "Severance S02": [pack]}
-        queries = plan_queries(media)[:2]
+        baseline = {"t": "tvsearch", "tvdbid": "371980", "season": "2", "ep": "3"}
+        queries = plan_supplements(media, baseline)[:2]
         self.assertEqual(merge_releases(media, (feed.get(query.get("q"), []) for query in queries)),
                          [episode, pack])
 
@@ -236,7 +213,7 @@ class CoverageFixtures(unittest.TestCase):
                     "id": "tt1234", "kind": "movie", "titles": ["The Example", "Das Beispiel"],
                     "imdbId": "tt1234", "year": 2021,
                 },
-                "The Example 2021",
+                {"t": "movie", "imdbid": "1234", "year": "2021"},
                 "Das Beispiel 2021",
                 "Das.Beispiel.2021.GERMAN.1080p-GROUP",
             ),
@@ -246,7 +223,7 @@ class CoverageFixtures(unittest.TestCase):
                     "imdbId": "tt1234", "season": 2, "episode": 3,
                     "anime": True, "absoluteEpisode": 15,
                 },
-                "星の旅 S02E03",
+                {"t": "tvsearch", "imdbid": "1234", "season": "2", "ep": "3"},
                 "Star Journey 15",
                 "[Fansub] Star Journey - 15v2 [1080p]",
             ),
@@ -254,11 +231,10 @@ class CoverageFixtures(unittest.TestCase):
         for value, baseline, extra, title in cases:
             with self.subTest(extra=extra):
                 media = parse_media(value)
-                queries = plan_queries(media)[:8]
+                queries = plan_supplements(media, baseline)[:7]
                 release = Release(1, "Fixture", "guid", "https://one/grab", title, 1234)
-                feed = {baseline: [], extra: [release]}
-                self.assertIn(baseline, [query.get("q") for query in queries])
-                self.assertEqual(merge_releases(media, [feed[baseline]]), [])
+                feed = {extra: [release]}
+                self.assertIn(extra, [query.get("q") for query in queries])
                 self.assertEqual(merge_releases(media, (feed.get(q.get("q"), [])
                                                        for q in queries)), [release])
 

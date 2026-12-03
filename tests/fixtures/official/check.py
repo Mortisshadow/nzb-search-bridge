@@ -118,8 +118,8 @@ def lookup(profile, media):
     candidates, payload = native_candidates(profile, media)
     releases = {unquote(urlsplit(url).path.rsplit("/", 1)[-1]): url for url in candidates}
     if media != SERIES:
-        assert len(candidates) == 1 and releases.keys() == {release_title(media, "movie")}, (
-            f"Expected one native stream with the original title for {media[1]}: {payload!r}"
+        assert releases.keys() == {release_title(media, "movie")}, (
+            f"Expected the original native film title for {media[1]}: {payload!r}"
         )
     return releases
 

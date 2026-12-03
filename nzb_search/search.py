@@ -1,8 +1,7 @@
 """Small, dependency-free Newznab search planning and result reconciliation.
 
-This module deliberately plans broadly. Indexer capabilities vary, so callers
-can pass each parameter map to an indexer and let unsupported searches fail
-independently.
+Provide targeted variants to supplement a native Newznab response and verify
+each additional release against the requested media.
 """
 
 from __future__ import annotations
@@ -10,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date
 import re
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Iterable, Mapping
 import unicodedata
 
 
@@ -159,107 +158,6 @@ def _plain_title(value: str) -> str:
     return " ".join(words.split())
 
 
-def plan_queries(media: Media) -> list[dict[str, str]]:
-    """Return deterministic Newznab query maps in descending relevance order."""
-    params: list[dict[str, str]] = []
-    category = "2000" if media.kind == "movie" else "5000"
-
-    def add(query: Mapping[str, Any]) -> None:
-        clean = {key: str(val) for key, val in query.items() if val is not None and str(val) != ""}
-        clean.setdefault("cat", category)
-        if clean not in params:
-            params.append(clean)
-
-    # Prefer TVDB for structured requests when we have its episode coordinates.
-    id_fields: list[tuple[str, str | None]] = []
-    prefer_tvdb = media.kind == "series" and (
-        media.tvdbSeason is not None or not media.imdbId
-    )
-    if prefer_tvdb and media.tvdbId:
-        id_fields.append(("tvdbid", media.tvdbId))
-    if media.imdbId:
-        id_fields.append(("imdbid", media.imdbId.removeprefix("tt")))
-    if media.tmdbId:
-        id_fields.append(("tmdbid", media.tmdbId))
-    if media.tvdbId and not prefer_tvdb:
-        id_fields.append(("tvdbid", media.tvdbId))
-    season = media.season if media.season is not None else media.tvdbSeason
-    episode = media.episode if media.episode is not None else media.tvdbEpisode
-
-    def add_structured(key: str, identifier: str | None) -> None:
-        if not identifier:
-            return
-        base: dict[str, Any] = {"t": "movie" if media.kind == "movie" else "tvsearch", key: identifier}
-        if media.kind == "movie" and media.year:
-            base["year"] = media.year
-        if media.kind == "series" and media.episodeAirDate:
-            year, month, day = media.episodeAirDate.split("-")
-            add({**base, "season": year, "ep": f"{month}/{day}"})
-            if season is None:
-                return
-        mapped_season = media.tvdbSeason if key == "tvdbid" else None
-        mapped_episode = media.tvdbEpisode if key == "tvdbid" else None
-        search_season = mapped_season if mapped_season is not None else season
-        search_episode = mapped_episode if mapped_episode is not None else episode
-        if media.kind == "series" and search_season is not None:
-            base["season"] = search_season
-            if search_episode is not None:
-                base["ep"] = search_episode
-        add(base)
-        if "ep" in base:
-            season_only = dict(base)
-            season_only.pop("ep", None)
-            add(season_only)
-
-    def add_text(title: str) -> None:
-        add({"t": "search", "q": title})
-
-    def add_numbered(title: str, *, primary: bool = False) -> None:
-        if media.kind == "movie":
-            if primary and media.year:
-                # Some movie releases are filed under TV/HD. Include that
-                # category in the specific title-and-year query only.
-                add({"t": "search", "q": f"{title} {media.year}", "cat": "2000,5040"})
-            else:
-                add_text(f"{title} {media.year}" if media.year else title)
-        elif season is not None:
-            if episode is not None:
-                add_text(f"{title} S{season:02d}E{episode:02d}")
-            add_text(f"{title} S{season:02d}")
-        elif not media.absoluteEpisode and not media.episodeAirDate:
-            add_text(title)
-
-    # Text queries also find releases that the indexer has not linked to an ID.
-    primary = _plain_title(media.titles[0]) if media.titles else None
-    if primary:
-        add_numbered(primary, primary=True)
-    if id_fields:
-        add_structured(*id_fields[0])
-
-    if primary:
-        aliases = [_plain_title(title) for title in media.titles[1:]]
-        if media.episodeAirDate:
-            add_text(f"{primary} {media.episodeAirDate.replace('-', ' ')}")
-        if media.absoluteEpisode:
-            add_text(f"{primary} {media.absoluteEpisode:02d}")
-        if aliases:
-            add_numbered(aliases[0])
-            if media.absoluteEpisode:
-                add_text(f"{aliases[0]} {media.absoluteEpisode:02d}")
-        if media.relativeAbsoluteEpisode:
-            add_text(f"{primary} {media.relativeAbsoluteEpisode:02d}")
-        for title in aliases[1:]:
-            add_numbered(title)
-        if media.kind == "movie" and media.year:
-            add_text(primary)
-        if season is not None:
-            add_text(f"{primary} Season {season}")
-
-    for key, identifier in id_fields[1:]:
-        add_structured(key, identifier)
-    return params[:16]
-
-
 def plan_supplements(media: Media, baseline: Mapping[str, str]) -> list[dict[str, str]]:
     """Plan bounded title variants and a season-only fallback for a native episode search."""
     titles = _media_titles((*media.titles, *media.germanTitles), "titles")
@@ -341,7 +239,6 @@ _SEASONS = re.compile(
     r"(?i)\bs(?:easons?[ ._-]*)?(\d{1,2})\b"
     r"(?:[ ._]*(?:-|–|to)[ ._]*s?(\d{1,2})\b)?"
 )
-_EP_ONLY = re.compile(r"(?i)\be(\d{1,4})\b|\s-\s(\d{1,4})(?:v\d+)?\b")
 _DATE_FORMS = re.compile(r"(?<!\d)(20\d{2})[ ._-]?(\d{2})[ ._-]?(\d{2})(?!\d)")
 _ORDINAL_EPISODE = re.compile(
     r"(?i)(\d{1,2})(?:st|nd|rd|th)(?:[ ._-]+season)?[ ._-]+e(?:pisode[ ._-]*)?"
@@ -361,7 +258,7 @@ _RELEASE_TAG = re.compile(
 )
 
 
-def _id_match(media: Media, release: Release, *, consistent: bool = False) -> bool | None:
+def _id_match(media: Media, release: Release) -> bool | None:
     pairs = (
         (media.imdbId, release.imdb_id),
         (media.tmdbId, release.tmdb_id),
@@ -371,10 +268,10 @@ def _id_match(media: Media, release: Release, *, consistent: bool = False) -> bo
         (left.removeprefix("tt").lstrip("0"), right.removeprefix("tt").lstrip("0"))
         for left, right in pairs if left and right
     ]
-    comparable = [left == right for left, right in normalized if right or not consistent]
+    comparable = [left == right for left, right in normalized if right]
     if not comparable:
         return None
-    return all(comparable) if consistent else any(comparable)
+    return all(comparable)
 
 
 def _covers_episode(match: re.Match[str], episode: int | None) -> bool:
@@ -383,43 +280,6 @@ def _covers_episode(match: re.Match[str], episode: int | None) -> bool:
     first = int(match[3])
     last = int(match[5]) if match[5] else first
     return episode == first or first < episode <= last or episode in map(int, re.findall(r"\d+", match["tail"]))
-
-
-def _relevance(media: Media, release: Release) -> int:
-    title = release.title
-    id_match = _id_match(media, release)
-    if id_match is False:
-        return 0
-    normalized = _normal_title(title)
-    if not id_match and not any(_normal_title(alias) in normalized for alias in media.titles):
-        return 0
-    if media.kind == "movie":
-        return 3 if id_match or not media.year or str(media.year) in title else 1
-
-    coordinates = {(media.season, media.episode), (media.tvdbSeason, media.tvdbEpisode)}
-    coordinates = {(s, e) for s, e in coordinates if s is not None}
-    absolute = {media.episode, media.absoluteEpisode, media.relativeAbsoluteEpisode} - {None}
-    dated = _DATE_FORMS.search(title)
-    if dated and media.episodeAirDate:
-        return 4 if "-".join(dated.groups()) == media.episodeAirDate else 0
-    if media.episodeAirDate and not coordinates:
-        return 0
-    numbered = list(_NUMBERED.finditer(title))
-    for match in numbered:
-        season = int(match[1] or match[2])
-        if any(s == season and _covers_episode(match, e) for s, e in coordinates):
-            return 4
-    if numbered and coordinates:
-        return 0
-    pack = _SEASONS.search(title)
-    if pack and coordinates:
-        first, last = int(pack[1]), int(pack[2] or pack[1])
-        return 2 if any(first <= s <= last for s, _ in coordinates) else 0
-    if media.anime and absolute:
-        episode = _EP_ONLY.search(title)
-        if episode:
-            return 4 if int(episode[1] or episode[2]) in absolute else 0
-    return 1
 
 
 def _release_tails(title: str, aliases: set[str]) -> Iterable[str]:
@@ -479,7 +339,7 @@ def _supplement_series_rank(media: Media, tail: str) -> int:
 
 def supplement_relevance(media: Media, release: Release) -> int:
     """Require positive title and numbering evidence before adding a non-native result."""
-    id_match = _id_match(media, release, consistent=True)
+    id_match = _id_match(media, release)
     if id_match is False:
         return 0
     aliases = {_normal_title(title) for title in (*media.titles, *media.germanTitles)} - {""}
@@ -500,10 +360,7 @@ def supplement_relevance(media: Media, release: Release) -> int:
     return 0
 
 
-def merge_releases(
-    media: Media, batches: Iterable[Iterable[Release]], *,
-    relevance: Callable[[Media, Release], int] = _relevance,
-) -> list[Release]:
+def merge_releases(media: Media, batches: Iterable[Iterable[Release]]) -> list[Release]:
     """Filter unrelated results and merge exact duplicates deterministically.
 
     Same-indexer GUIDs are duplicates. Across indexers, only identical
@@ -512,7 +369,7 @@ def merge_releases(
     candidates: list[tuple[int, Release]] = []
     for batch in batches:
         for release in batch:
-            rank = relevance(media, release)
+            rank = supplement_relevance(media, release)
             if rank:
                 candidates.append((rank, release))
     candidates.sort(key=lambda pair: (
