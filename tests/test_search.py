@@ -2,7 +2,10 @@
 
 import unittest
 
-from nzb_search.search import Release, merge_releases, parse_media, plan_queries
+from nzb_search.search import (
+    Release, deduplicate_releases, merge_releases, parse_media, plan_queries, plan_supplements,
+    supplement_relevance,
+)
 
 
 class ParseMediaTests(unittest.TestCase):
@@ -54,6 +57,92 @@ class PlanQueriesTests(unittest.TestCase):
         self.assertIn("星の旅 序章 15", queries)
         self.assertIn("星の旅 序章 05", queries)
         self.assertIn("星の旅 序章 Season 1", queries)
+
+
+class SupplementalSearchTests(unittest.TestCase):
+    def setUp(self):
+        self.anime = parse_media({
+            "id": "tt5626028", "kind": "series", "titles": ["My Hero Academia", "Boku no Hero Academia"],
+            "tvdbId": "305074", "season": 6, "episode": 1, "anime": True, "absoluteEpisode": 114,
+        })
+        self.baseline = {"t": "tvsearch", "tvdbid": "305074", "season": "6", "ep": "1", "extended": "1"}
+
+    def release(self, title, *, guid="extra", **ids):
+        return Release(1, "Fixture", guid, f"https://one/{guid}", title, 1234, **ids)
+
+    def test_plans_german_season_and_absolute_text_before_id_fallback(self):
+        queries = plan_supplements(self.anime, self.baseline)
+        self.assertEqual([query.get("q") for query in queries[:4]], [
+            "My Hero Academia S06E01", "My Hero Academia S06", "My Hero Academia S06 German",
+            "My Hero Academia 114",
+        ])
+        self.assertEqual([query for query in queries if query["t"] == "tvsearch"], [
+            {"t": "tvsearch", "tvdbid": "305074", "season": "6", "extended": "1"},
+        ])
+        self.assertNotIn(self.baseline, queries)
+        text_baseline = {"t": "search", "q": "My.Hero.Academia S06", "extended": "1"}
+        self.assertNotIn("My Hero Academia S06", [q.get("q") for q in plan_supplements(self.anime, text_baseline)])
+
+    def test_movie_and_german_aliases_stay_high_in_the_plan(self):
+        movie = parse_media({
+            "id": "tt15239678", "kind": "movie", "titles": ["Dune: Part Two"], "year": 2024,
+        })
+        bridge_query = plan_supplements(movie, {"t": "movie", "imdbid": "15239678", "year": "2024"})[0]
+        self.assertEqual(bridge_query, {"t": "search", "q": "Dune Part Two 2024", "cat": "2000,5040"})
+        self.assertTrue(supplement_relevance(movie, self.release("Dune - Part Two (2024)")))
+        self.assertEqual(supplement_relevance(movie, self.release("Dune.Part.Two.1984.1080p")), 0)
+        media = parse_media({
+            "id": "tt1", "kind": "series", "season": 2, "episode": 3,
+            "titles": ["Example Show", "Other Alias"], "germanTitles": ["Beispielserie", "Andere Serie"],
+        })
+        queries = [q.get("q") for q in plan_supplements(media, {"t": "tvsearch", "imdbid": "1"})[:8]]
+        self.assertIn("Beispielserie S02", queries)
+        self.assertIn("Andere Serie S02", queries)
+        self.assertTrue(supplement_relevance(media, self.release("Beispielserie.S02.German.DL.1080p")))
+
+    def test_same_season_absolute_and_german_pack_are_positive_evidence(self):
+        releases = [
+            self.release("My.Hero.Academia.S06E114.German.ML.1080p-WAREZCX", guid="absolute"),
+            self.release("[ToonsHub] My Hero Academia (Dubs) - S06E114 (WEB 1080p x264 AAC)", guid="dub"),
+            self.release("[Fansub] Boku no Hero Academia - 114v2 [1080p]", guid="fansub"),
+            self.release("My.Hero.Academia.S06.German.DL.1080p", guid="pack"),
+        ]
+        for release in releases:
+            with self.subTest(release=release.guid):
+                self.assertGreater(supplement_relevance(self.anime, release), 0)
+        combined = merge_releases(self.anime, [releases], relevance=supplement_relevance)
+        self.assertEqual(set(combined), set(releases))
+        self.assertEqual(combined[-1], releases[-1])
+
+    def test_rejects_mismatched_title_or_numbering_even_with_a_matched_id(self):
+        rejected = [
+            "My.Hero.Academia.S05E114.1080p",
+            "My.Hero.Academia.S06E02.1080p",
+            "My.Hero.Academia.4th.E01.1080p-STARS",
+            "[ASW] Boku no Hero Academia Memories - 114 [1080p]",
+            "My.Hero.Academia.Vigilantes.S06E01.1080p",
+            "Other.Show.S06E01.1080p",
+            "My.Hero.Academia.1080p",
+        ]
+        for title in rejected:
+            with self.subTest(title=title):
+                self.assertEqual(supplement_relevance(self.anime, self.release(title, tvdb_id="305074")), 0)
+        matching = "My.Hero.Academia.6th.E01.1080p"
+        self.assertGreater(supplement_relevance(self.anime, self.release(matching)), 0)
+        self.assertEqual(supplement_relevance(self.anime, self.release(matching, imdb_id="99", tvdb_id="305074")), 0)
+
+        first_season = parse_media({
+            "id": self.anime.id, "kind": "series", "titles": self.anime.titles,
+            "season": 1, "episode": 1, "anime": True, "absoluteEpisode": 1,
+        })
+        self.assertTrue(supplement_relevance(first_season, self.release("My.Hero.Academia.S01E01.1080p")))
+        self.assertFalse(supplement_relevance(first_season, self.release("My.Hero.Academia.2nd.E01.1080p")))
+        self.assertFalse(supplement_relevance(first_season, self.release("[ASW] Boku no Hero Academia Memories - 01")))
+
+    def test_caller_order_keeps_native_duplicate(self):
+        baseline = self.release("My.Hero.Academia.S06E01.1080p", guid="native")
+        supplemental = self.release("My.Hero.Academia.S06E01.1080p", guid="copy")
+        self.assertEqual(deduplicate_releases([baseline, supplemental]), [baseline])
 
 
 class MergeReleasesTests(unittest.TestCase):

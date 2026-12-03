@@ -20,6 +20,7 @@ ET.register_namespace("newznab", NEWZNAB)
 GROUP = "alt.binaries.fixture"
 PUBLISHED = 1735603200
 UPSTREAM_KEY = os.environ["FIXTURE_PROWLARR_KEY"]
+RELEASE_SIZES = {"alternate_episode": "450000000", "pack": "1000000000", "german_pack": "1100000000"}
 events = Counter()
 events_lock = Lock()
 
@@ -42,6 +43,24 @@ def metadata(media):
     return result
 
 
+def newznab_caps(indexer):
+    root = ET.Element("caps")
+    ET.SubElement(root, "server", title=f"Fixture {indexer}")
+    ET.SubElement(root, "limits", max="100", default="50")
+    searching = ET.SubElement(root, "searching")
+    ET.SubElement(searching, "search", available="yes", supportedParams="q")
+    movie, tv = "q,imdbid,year", "q,imdbid,season,ep"
+    if indexer == "2":
+        movie += ",tmdbid"
+        tv += ",tmdbid,tvdbid"
+    ET.SubElement(searching, "movie-search", available="yes", supportedParams=movie)
+    ET.SubElement(searching, "tv-search", available="yes", supportedParams=tv)
+    categories = ET.SubElement(root, "categories")
+    ET.SubElement(categories, "category", id="2000", name="Movies")
+    ET.SubElement(categories, "category", id="5000", name="TV")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
 def newznab_feed(indexer, items):
     root = ET.Element("rss", {"version": "2.0"})
     channel = ET.SubElement(root, "channel")
@@ -57,10 +76,43 @@ def newznab_feed(indexer, items):
         ET.SubElement(item, "link").text = url
         ET.SubElement(item, "pubDate").text = formatdate(PUBLISHED, usegmt=True)
         ET.SubElement(item, "prowlarrindexer").text = f"Fixture {indexer}"
-        ET.SubElement(item, "enclosure", {"url": url, "type": "application/x-nzb", "length": "500000000"})
-        for key, value in (("category", "2000" if kind == "movie" else "5000"), ("imdb", imdb[2:])):
-            ET.SubElement(item, f"{{{NEWZNAB}}}attr", {"name": key, "value": value})
+        ET.SubElement(
+            item, "enclosure", url=url, type="application/x-nzb", length=RELEASE_SIZES.get(variant, "500000000"),
+        )
+        ET.SubElement(item, f"{{{NEWZNAB}}}attr", name="category", value="2000" if kind == "movie" else "5000")
+        if variant not in ("alternate_episode", "german_pack"):
+            ET.SubElement(item, f"{{{NEWZNAB}}}attr", name="imdb", value=imdb[2:])
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def search_releases(indexer, params):
+    record(f"search:{indexer}")
+    function = params.get("t")
+    if function == "search":
+        query = " ".join(re.findall(r"\w+", params.get("q", "").casefold()))
+        title = SERIES[1].casefold()
+        season = f"s{SEASON:02d}"
+        if query == f"{title} {season}e{EPISODE:02d}":
+            return [(SERIES, "episode")]
+        if query in (title, f"{title} {season}", f"{title} {season} complete", f"{title} season {SEASON}"):
+            return [(SERIES, "pack"), (SERIES, "german_pack")]
+        if query == f"{title} {season} german":
+            return [(SERIES, "german_pack")]
+        return []
+
+    if params.get("extended") != "1" or "q" in params:
+        return []
+    media = MEDIA.get(f"tt{params.get('imdbid', '')}")
+    if function == "movie" and media and media[2] == "movie" and params.get("year") == str(YEAR):
+        record(f"movie:{indexer}:{media[0]}")
+        return [(media, "movie")]
+    if function == "tvsearch" and media == SERIES and params.get("season") == str(SEASON):
+        if params.get("ep") == str(EPISODE):
+            record(f"episode:{indexer}")
+            return [(SERIES, "episode"), (SERIES, "alternate_episode")]
+        if "ep" not in params:
+            return [(SERIES, "pack")]
+    return []
 
 
 def yenc(filename, raw):
@@ -90,7 +142,7 @@ ARTICLES = {message_id: yenc(filename, raw) for message_id, filename, raw in PAC
 
 def nzb(variant):
     root = ET.Element("nzb", {"xmlns": "http://www.newzbin.com/DTD/2003/nzb"})
-    files = PACK if variant == "pack" else PACK[1:]
+    files = PACK if variant in ("pack", "german_pack") else PACK[1:]
     for message_id, filename, _ in files:
         file = ET.SubElement(root, "file", {
             "poster": "CI fixture",
@@ -141,31 +193,23 @@ class FixtureHttp(BaseHTTPRequestHandler):
         if not match:
             self.send_error(404)
             return
-        if self.headers.get("X-Api-Key") != UPSTREAM_KEY:
+        if UPSTREAM_KEY not in (self.headers.get("X-Api-Key"), params.get("apikey")):
             self.send_error(401)
             return
         indexer, operation = match.groups()
         if operation == "download":
             variant = params.get("release")
-            if params.get("id") != SERIES[0] or variant not in ("pack", "episode"):
+            if params.get("id") != SERIES[0] or variant not in ("pack", "german_pack", "episode", "alternate_episode"):
                 self.send_error(404)
                 return
             record(f"{variant}_download")
             self.reply(nzb(variant), "application/x-nzb")
             return
-        media = MEDIA.get(f"tt{params.get('imdbid', '')}")
-        items = []
-        if media and media[2] == "movie" and params.get("t") == "movie":
-            record(f"movie:{indexer}:{media[0]}")
-            items.append((media, "movie"))
-        if media == SERIES and params.get("t") == "tvsearch" and params.get("season") == str(SEASON):
-            if params.get("ep") == str(EPISODE):
-                record(f"episode:{indexer}")
-                items.append((media, "episode"))
-            if "ep" not in params:
-                record(f"season:{indexer}")
-                items.append((media, "pack"))
-        self.reply(newznab_feed(indexer, items), "application/rss+xml")
+        if params.get("t") == "caps":
+            record(f"caps:{indexer}")
+            self.reply(newznab_caps(indexer), "application/xml")
+            return
+        self.reply(newznab_feed(indexer, search_releases(indexer, params)), "application/rss+xml")
 
     def log_message(self, _format, *_args):
         pass

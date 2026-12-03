@@ -139,7 +139,7 @@ def _absolute_episode(videos: dict[tuple[int, int], dict], season: int, episode:
     return episode + sum(map(len, prior.values()))
 
 
-def _titles(cinemeta: dict, tmdb: dict, query: str | None) -> list[str]:
+def _titles(cinemeta: dict, tmdb: dict, query: str | None) -> tuple[list[str], list[str]]:
     german, localized = [], []
     for value in _list(_object(tmdb.get("translations")).get("translations")):
         entry = _object(value)
@@ -147,19 +147,20 @@ def _titles(cinemeta: dict, tmdb: dict, query: str | None) -> list[str]:
         group = german if entry.get("iso_639_1") == "de" else localized
         group.append(data.get("title") or data.get("name"))
     alternatives = _object(tmdb.get("alternative_titles"))
-    alternative_titles = [
-        entry for value in _list(alternatives.get("titles") or alternatives.get("results"))
-        if (entry := _object(value))
-    ]
-    alternative_titles.sort(key=lambda entry: entry.get("iso_3166_1") not in ("DE", "AT", "CH"))
+    other_alternatives = []
+    for value in _list(alternatives.get("titles") or alternatives.get("results")):
+        entry = _object(value)
+        group = german if entry.get("iso_3166_1") in ("DE", "AT", "CH") else other_alternatives
+        group.append(entry.get("title"))
     candidates = (
         cinemeta.get("name"), tmdb.get("title"), tmdb.get("name"), query,
         *german,
         tmdb.get("original_title"), tmdb.get("original_name"), cinemeta.get("originalTitle"),
-        *_list(cinemeta.get("aliases")),
-        *(entry.get("title") for entry in alternative_titles), *localized,
+        *_list(cinemeta.get("aliases")), *other_alternatives, *localized,
     )
-    return list(dict.fromkeys(title for value in candidates if (title := _title(value))))[:20]
+    titles = list(dict.fromkeys(title for value in candidates if (title := _title(value))))[:20]
+    german_titles = {title for value in german if (title := _title(value))}
+    return titles, [title for title in titles if title in german_titles]
 
 
 class MetadataResolver:
@@ -282,8 +283,9 @@ class MetadataResolver:
             (f"{key.removesuffix('Id')}:{resolved[key]}" for key in ("tmdbId", "tvdbId") if key in resolved),
             "query",
         )
+        titles, german_titles = _titles(cinemeta, tmdb, query)
         return parse_media({
-            "id": media_id, "kind": kind, "titles": _titles(cinemeta, tmdb, query),
+            "id": media_id, "kind": kind, "titles": titles, "germanTitles": german_titles,
             "year": _year(cinemeta.get("releaseInfo"), cinemeta.get("year"),
                           tmdb.get("release_date"), tmdb.get("first_air_date"), cinemeta.get("released")),
             "season": season_number, "episode": episode_number, "episodeAirDate": air_date,

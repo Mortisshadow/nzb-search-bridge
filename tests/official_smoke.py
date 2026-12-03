@@ -100,7 +100,7 @@ def main():
             })
             docker(
                 "exec", fixture, "python", "/fixture/check.py",
-                people["limited"]["api_key"], people["unlimited"]["api_key"], playback_auth,
+                people["limited"]["api_key"], people["unlimited"]["api_key"], playback_auth, prowlarr_key,
             )
             result = docker(
                 "exec", gateway, "python", "-c",

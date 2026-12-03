@@ -19,9 +19,12 @@ from typing import Any
 from .search import Release
 
 _MAX_FEED_BYTES = 4 * 1024 * 1024
+_MAX_CAPS_BYTES = 256 * 1024
 _MAX_NZB_BYTES = 16 * 1024 * 1024
 _MAX_COMPRESSED_BYTES = 8 * 1024 * 1024
 _NZB_ROOT = "{http://www.newzbin.com/DTD/2003/nzb}nzb"
+_CAP_SEARCH_TYPES = {"search": "search", "movie-search": "movie", "tv-search": "tvsearch"}
+_CAP_PARAMETER = re.compile(r"[a-z][a-z0-9_]{0,31}")
 
 
 class UpstreamError(Exception):
@@ -29,6 +32,11 @@ class UpstreamError(Exception):
 
     def __init__(self, message: str = "Prowlarr request failed") -> None:
         super().__init__(message)
+
+
+class _CapsTreeBuilder(ET.TreeBuilder):
+    def doctype(self, _name: str, _pubid: str | None, _system: str | None) -> None:
+        raise UpstreamError("Invalid Prowlarr capabilities")
 
 
 @dataclass(frozen=True)
@@ -157,6 +165,37 @@ class Prowlarr:
             raise
         except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException):
             raise UpstreamError() from None
+
+    def capabilities(self, indexer_id: int) -> tuple[dict[str, frozenset[str]], int | None]:
+        """Return the supported search parameters and advertised page limit."""
+        if not isinstance(indexer_id, int) or indexer_id <= 0:
+            raise ValueError("indexer_id must be a positive integer")
+        body = self._open(
+            f"{self._base}/{indexer_id}/api?t=caps",
+            headers={"Accept": "application/xml", "X-Api-Key": self._api_key},
+            max_bytes=_MAX_CAPS_BYTES,
+        )
+        try:
+            root = ET.fromstring(body, parser=ET.XMLParser(target=_CapsTreeBuilder()))
+        except (ET.ParseError, LookupError, ValueError):
+            raise UpstreamError("Invalid Prowlarr capabilities") from None
+        if root.tag.rsplit("}", 1)[-1] != "caps":
+            raise UpstreamError("Invalid Prowlarr capabilities")
+
+        limits = root.find("{*}limits")
+        max_results = _safe_int(limits.get("max")) if limits is not None else None
+        searching = root.find("{*}searching")
+        searches = {}
+        if searching is not None:
+            for tag, search_type in _CAP_SEARCH_TYPES.items():
+                node = searching.find(f"{{*}}{tag}")
+                if node is None or node.get("available", "").strip().lower() != "yes":
+                    continue
+                params = (param.strip() for param in node.get("supportedParams", "").lower().split(","))
+                searches[search_type] = frozenset(
+                    param for param in params if _CAP_PARAMETER.fullmatch(param)
+                )
+        return searches, max_results or None
 
     def search(self, indexer_id: int, params: dict[str, str], offset: int,
                limit: int) -> Page:

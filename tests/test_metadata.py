@@ -42,11 +42,20 @@ class MetadataTests(unittest.TestCase):
         self.responses({
             "id": 278, "title": "The Shawshank Redemption", "original_title": "The Shawshank Redemption",
             "release_date": "1994-09-23", "external_ids": {"imdb_id": "tt0111161"},
-            "alternative_titles": {"titles": [{"title": "Different Title", "iso_3166_1": "GB"}]},
-            "translations": {"translations": [{"iso_639_1": "de", "data": {"title": "Die Verurteilten"}}]},
+            "alternative_titles": {"titles": [
+                {"title": "Different Title", "iso_3166_1": "GB"},
+                {"title": "Verurteilt", "iso_3166_1": "AT"},
+            ]},
+            "translations": {"translations": [
+                {"iso_639_1": "de", "data": {"title": "Die Verurteilten"}},
+                {"iso_639_1": "fr", "data": {"title": "Les Évadés"}},
+            ]},
         }, {"meta": {"id": "tt0111161", "type": "movie"}})
         result = resolver.resolve("movie", {"tmdbid": "278"})
-        self.assertEqual(result.titles, ("The Shawshank Redemption", "Die Verurteilten", "Different Title"))
+        self.assertEqual(result.titles, (
+            "The Shawshank Redemption", "Die Verurteilten", "Verurteilt", "Different Title", "Les Évadés",
+        ))
+        self.assertEqual(result.germanTitles, ("Die Verurteilten", "Verurteilt"))
         self.assertEqual((result.imdbId, result.year), ("tt0111161", 1994))
         tmdb, cinemeta = self.requests()
         self.assertEqual(urlsplit(tmdb.full_url).path, "/3/movie/278")
@@ -62,6 +71,7 @@ class MetadataTests(unittest.TestCase):
         })
         result = resolver.resolve("series", {"imdbid": "tt0903747"}, "02", "03")
         self.assertEqual(result.titles, ("Breaking Bad", "Alternate Name"))
+        self.assertEqual(result.germanTitles, ("Alternate Name",))
         self.assertEqual((result.tmdbId, result.tvdbId), ("1396", "81189"))
         self.assertEqual((result.season, result.episode), (2, 3))
         lookup = urlsplit(self.requests()[1].full_url)

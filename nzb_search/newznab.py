@@ -15,20 +15,14 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 500
 MAX_OFFSET = 10_000
 XML_NAMESPACE = "http://www.newznab.com/DTD/2010/feeds/attributes/"
-CAPS = f"""<?xml version="1.0" encoding="UTF-8"?>
-<caps>
-  <server title="NZB Search"/>
-  <limits max="{MAX_LIMIT}" default="{DEFAULT_LIMIT}"/>
-  <searching>
-    <search available="no" supportedParams=""/>
-    <movie-search available="yes" supportedParams="imdbid,tmdbid"/>
-    <tv-search available="yes" supportedParams="imdbid,tmdbid,season,ep"/>
-  </searching>
-  <categories><category id="2000" name="Movies"/><category id="5000" name="TV"/></categories>
-</caps>""".encode("UTF-8")
+SUPPORTED_SEARCH_PARAMS = {
+    "search": frozenset({"q"}),
+    "movie": frozenset({"q", "imdbid", "tmdbid", "year"}),
+    "tvsearch": frozenset({"q", "imdbid", "tmdbid", "tvdbid", "season", "ep", "year"}),
+}
 
 _INVALID_XML_CHARS = re.compile(r"[^\x09\x0A\x0D\x20-\uD7FF\uE000-\uFFFD\U00010000-\U0010FFFF]")
-_PROBE_PARAMS = frozenset({"t", "apikey", "limit", "offset", "o", "cat", "extended"})
+_COMMON_PARAMS = frozenset({"t", "apikey", "limit", "offset", "o", "cat", "extended"})
 
 
 class NewznabError(ValueError):
@@ -40,7 +34,7 @@ class NewznabError(ValueError):
 
 @dataclass(frozen=True)
 class NewznabRequest:
-    kind: Literal["caps", "probe", "movie", "series"]
+    kind: Literal["caps", "probe", "query", "movie", "series"]
     key: str = field(default="", repr=False)
     ids: dict[str, str] = field(default_factory=dict)
     season: str | None = None
@@ -48,6 +42,11 @@ class NewznabRequest:
     air_date: str | None = None
     limit: int = DEFAULT_LIMIT
     offset: int = 0
+    upstream_params: dict[str, str] = field(default_factory=dict, repr=False)
+
+    @property
+    def query(self) -> str | None:
+        return self.upstream_params.get("q")
 
 
 def parse_request(query: str) -> NewznabRequest:
@@ -72,42 +71,62 @@ def parse_request(query: str) -> NewznabRequest:
         raise NewznabError(201, "Only XML output is supported")
     if request_type == "caps":
         return NewznabRequest("caps")
-    if request_type not in ("search", "movie", "tvsearch"):
+    if request_type not in SUPPORTED_SEARCH_PARAMS:
         raise NewznabError(202, "Unsupported function")
+    supported = SUPPORTED_SEARCH_PARAMS[request_type]
+    if params.keys() - (_COMMON_PARAMS | supported):
+        raise NewznabError(201, "Unsupported parameters for this search function")
 
     limit = min(_number(params.get("limit"), DEFAULT_LIMIT, 1, 1_000_000), MAX_LIMIT)
     offset = _number(params.get("offset"), 0, 0, MAX_OFFSET)
     key = params.get("apikey", "")
+    upstream = {name: value for name, value in params.items() if name in supported}
+    upstream["t"] = request_type
+    if "cat" in params:
+        if not re.fullmatch(r"[0-9]{1,6}(?:,[0-9]{1,6})*", params["cat"]):
+            raise NewznabError(201, "Invalid categories")
+        upstream["cat"] = params["cat"]
+    if "extended" in params:
+        if params["extended"] not in {"0", "1"}:
+            raise NewznabError(201, "Invalid extended parameter")
+        upstream["extended"] = params["extended"]
+    if "year" in upstream:
+        year = upstream["year"]
+        if not re.fullmatch(r"[0-9]{4}", year) or year == "0000":
+            raise NewznabError(201, "Invalid year")
+
+    search_term = upstream.pop("q", "")
+    if re.search(r"[\x00-\x1f\x7f-\x9f]", search_term):
+        raise NewznabError(201, "Invalid search query")
+    if search_term := search_term.strip():
+        upstream["q"] = search_term
     if request_type == "search":
-        if params.keys() - _PROBE_PARAMS:
-            raise NewznabError(202, "Only movie and TV ID searches are supported")
-        return NewznabRequest("probe", key, limit=limit, offset=offset)
+        return NewznabRequest(
+            "query" if search_term else "probe", key, limit=limit, offset=offset,
+            upstream_params=upstream,
+        )
 
     ids = {}
-    if params.keys() & {"q", "rid", "tvdbid"}:
-        raise NewznabError(201, "Only IMDb and TMDb IDs are supported")
-    for name in ("imdbid", "tmdbid"):
-        if name not in params:
+    for name in ("imdbid", "tmdbid", "tvdbid"):
+        if name not in upstream:
             continue
-        value = params[name]
+        value = upstream[name]
         if name == "imdbid":
             value = value.lower().removeprefix("tt")
         if not re.fullmatch(r"[0-9]{1,16}", value) or not int(value):
             raise NewznabError(201, "Invalid media ID")
         ids[name] = value if name == "imdbid" else str(int(value))
-    if not ids:
-        raise NewznabError(200, "Missing media ID")
+    if not ids and not search_term:
+        raise NewznabError(200, "Missing media ID or search query")
 
-    season, episode = params.get("season"), params.get("ep")
+    season, episode = upstream.get("season"), upstream.get("ep")
     if request_type == "movie":
-        if season is not None or episode is not None:
-            raise NewznabError(201, "Season and episode are only supported for TV")
-        return NewznabRequest("movie", key, ids, limit=limit, offset=offset)
+        return NewznabRequest("movie", key, ids, limit=limit, offset=offset, upstream_params=upstream)
 
     air_date = _episode_date(season, episode)
     return NewznabRequest(
         "series", key, ids, season=season, episode=episode,
-        air_date=air_date, limit=limit, offset=offset,
+        air_date=air_date, limit=limit, offset=offset, upstream_params=upstream,
     )
 
 
@@ -145,6 +164,23 @@ def _xml_text(value: str) -> str:
 
 def _xml(document: ET.Element) -> bytes:
     return ET.tostring(document, encoding="UTF-8", xml_declaration=True)
+
+
+def render_caps(capabilities: dict[str, frozenset[str]], *, maximum: int = MAX_LIMIT) -> bytes:
+    document = ET.Element("caps")
+    ET.SubElement(document, "server", title="NZB Search")
+    ET.SubElement(document, "limits", max=str(maximum), default=str(min(DEFAULT_LIMIT, maximum)))
+    searching = ET.SubElement(document, "searching")
+    for function, element in (("search", "search"), ("movie", "movie-search"), ("tvsearch", "tv-search")):
+        params = SUPPORTED_SEARCH_PARAMS[function].intersection(capabilities.get(function, ()))
+        ET.SubElement(searching, element, available="yes" if params else "no", supportedParams=",".join(sorted(params)))
+    categories = ET.SubElement(document, "categories")
+    ET.SubElement(categories, "category", id="2000", name="Movies")
+    ET.SubElement(categories, "category", id="5000", name="TV")
+    return _xml(document)
+
+
+CAPS = render_caps(SUPPORTED_SEARCH_PARAMS)
 
 
 def error_xml(code: int, message: str) -> bytes:

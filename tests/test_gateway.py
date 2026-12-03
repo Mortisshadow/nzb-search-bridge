@@ -14,6 +14,7 @@ from xml.etree import ElementTree as ET
 from zoneinfo import ZoneInfo
 
 from nzb_search.config import Person, Settings, key_digest, load_people
+from nzb_search.metadata import MetadataError
 from nzb_search.prowlarr import Page, UpstreamError
 from nzb_search.search import Release, parse_media
 from nzb_search.server import SearchService, Server
@@ -36,7 +37,14 @@ RESPONSE = "{http://www.newznab.com/DTD/2010/feeds/attributes/}response"
 
 
 class FixtureMetadata:
-    def resolve(self, kind, ids, season, episode):
+    def __init__(self):
+        self.fail = False
+        self.calls = []
+
+    def resolve(self, kind, ids, season, episode, query=None):
+        self.calls.append(ids)
+        if self.fail:
+            raise MetadataError("Offline")
         return parse_media({
             "id": "tt" + ids["imdbid"],
             "imdbId": ids["imdbid"],
@@ -51,15 +59,31 @@ class FixtureMetadata:
 class FixtureProwlarr:
     def __init__(self):
         self.calls = []
+        self.limits = []
+        self.cap_calls = []
         self.downloads = []
         self.fail_search = False
+        self.second_indexer_query_only = False
+
+    def capabilities(self, indexer_id):
+        self.cap_calls.append(indexer_id)
+        fields = {"search": frozenset({"q"})}
+        if not (indexer_id == 2 and self.second_indexer_query_only):
+            fields.update({
+                "movie": frozenset({"imdbid", "year"}),
+                "tvsearch": frozenset({"imdbid", "tvdbid", "season", "ep"}),
+            })
+        return fields, 100
 
     def search(self, indexer_id, params, offset, limit):
         self.calls.append((indexer_id, params, offset))
+        self.limits.append(limit)
         if self.fail_search:
             raise UpstreamError(f"http://prowlarr.local/api?apikey={SECRET}")
-        if params["cat"] == "2000":
+        if params["t"] == "movie" or params.get("cat") in ("2000", "2000,5040"):
             releases, total = [FILM], 1
+        elif params.get("ep") == "7":
+            releases, total = [EPISODE], 1
         elif params.get("q", "").endswith("S02E07"):
             releases = {0: [EPISODE], 1: [ALT]}[offset]
             total = 2 if indexer_id == 1 else 1
@@ -73,7 +97,8 @@ class FixtureProwlarr:
             Release(
                 indexer_id, f"Indexer {indexer_id}", title,
                 f"http://prowlarr.local/{indexer_id}/download?apikey={SECRET}&link={title}",
-                title, 1234,
+                title, 1234, imdb_id="1000000" if title != FILM else "2000000",
+                tvdb_id=params.get("tvdbid"),
             ) for title in releases
         ], total, len(releases))
 
@@ -105,7 +130,8 @@ class GatewayTests(unittest.TestCase):
         self.addCleanup(self.stop_gateway)
 
     def start_gateway(self):
-        self.gateway = SearchService(self.settings, self.upstream, FixtureMetadata())
+        self.metadata = FixtureMetadata()
+        self.gateway = SearchService(self.settings, self.upstream, self.metadata)
         self.server = Server(("127.0.0.1", 0), self.gateway)
         self.url = f"http://127.0.0.1:{self.server.server_port}"
         self.gateway.settings = replace(self.settings, grab_url=self.url)
@@ -193,14 +219,48 @@ class GatewayTests(unittest.TestCase):
             self.assertEqual(sorted(job.result() for job in responses), [200, 200, 429])
         self.assertEqual(self.ledger(), {"limited": 2})
 
-    def test_primary_episode_second_page_runs_before_other_variants(self):
+    def test_native_search_precedes_supplement_pagination(self):
         self.gateway.settings = replace(
             self.gateway.settings, indexer_ids=(1,), parallelism=1,
         )
         self.assertEqual(self.newznab(TV_QUERY)[0], 200)
-        first, second = self.upstream.calls[:2]
-        self.assertEqual(first[1]["q"], "Example Show S02E07")
-        self.assertEqual(second, (first[0], first[1], 1))
+        self.assertEqual(self.upstream.calls[0], (1, TV_QUERY, 0))
+        text_calls = [(params, offset) for _, params, offset in self.upstream.calls if params.get("q") == "Example Show S02E07"]
+        self.assertEqual([offset for _, offset in text_calls], [0, 1])
+        self.assertEqual(self.ledger(), {"limited": 1})
+
+    def test_caps_intersect_and_cache_the_native_indexer_modes(self):
+        self.upstream.second_indexer_query_only = True
+        for _ in range(2):
+            status, body = self.newznab({"t": "caps"}, key=None)
+            self.assertEqual(status, 200)
+            caps = ET.fromstring(body).find("searching")
+            self.assertEqual(caps.find("search").get("supportedParams"), "q")
+            self.assertEqual(caps.find("tv-search").get("available"), "no")
+        self.assertCountEqual(self.upstream.cap_calls, [1, 2])
+        self.assertEqual(self.upstream.calls, [])
+        self.assertEqual(self.ledger(), {})
+
+    def test_baseline_keeps_native_fields_and_survives_metadata_failure(self):
+        self.metadata.fail = True
+        self.assertEqual(self.newznab({"t": "caps"}, key=None)[0], 200)
+        query = {"t": "tvsearch", "tvdbid": "305074", "season": "2", "ep": "7", "extended": "1", "cat": "5030"}
+        status, body = self.newznab(query, limit=500)
+        self.assertEqual(status, 200)
+        self.assertEqual(ET.fromstring(body).findtext("channel/item/title"), EPISODE)
+        self.assertCountEqual(self.upstream.calls, [(1, query, 0), (2, query, 0)])
+        self.assertEqual(self.upstream.limits, [100, 100])
+        self.assertEqual(self.metadata.calls, [{"tvdbid": "305074", "imdbid": "1000000"}])
+        self.assertEqual(self.ledger(), {"limited": 1})
+
+    def test_text_pagination_is_isolated_by_query_and_category(self):
+        query = {"t": "search", "q": "Example Show S02", "cat": "5000"}
+        self.assertEqual(self.newznab(query)[0], 200)
+        self.assertEqual(self.newznab(query, offset=1)[0], 200)
+        self.assertEqual(self.newznab(query, cat="5030", offset=1)[0], 400)
+        self.assertEqual(self.newznab(query, q="different", offset=1)[0], 400)
+        self.assertCountEqual(self.upstream.calls, [(1, query, 0), (2, query, 0)])
+        self.assertEqual(self.metadata.calls, [])
         self.assertEqual(self.ledger(), {"limited": 1})
 
     def test_authorization_and_invalid_probes_do_not_start_searches(self):

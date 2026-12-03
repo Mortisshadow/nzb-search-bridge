@@ -12,9 +12,14 @@ from urllib.parse import urlsplit
 
 from .config import Settings, key_digest
 from .metadata import MetadataError, MetadataResolver
-from .newznab import CAPS, NewznabError, NewznabRequest, error_xml, parse_request, rss
-from .prowlarr import Prowlarr, UpstreamError
-from .search import Media, merge_releases, plan_queries
+from .newznab import (
+    CAPS, MAX_LIMIT, SUPPORTED_SEARCH_PARAMS, NewznabError, NewznabRequest,
+    error_xml, parse_request, render_caps, rss,
+)
+from .prowlarr import Page, Prowlarr, UpstreamError
+from .search import (
+    Release, deduplicate_releases, merge_releases, plan_supplements, supplement_relevance,
+)
 from .state import LimitReached, State
 
 
@@ -23,6 +28,7 @@ GRAB_PATH = re.compile(r"/nzb/([A-Za-z0-9_-]{32})\.nzb")
 PAGE_TTL = 300
 MAX_SNAPSHOTS = 64
 MAX_RESULTS = 1000
+CAPS_TTL = 300
 
 
 class RequestError(Exception):
@@ -42,9 +48,45 @@ class SearchService:
         self.capacity = BoundedSemaphore(settings.active_searches)
         self.lock = Lock()
         self.snapshots = OrderedDict()
+        self.caps_lock = Lock()
+        self.caps_expiry = 0.0
+        self.indexer_caps: dict[int, tuple[dict[str, frozenset[str]], int | None]] = {}
 
     def close(self) -> None:
         self.workers.shutdown(cancel_futures=True)
+
+    def capabilities(self) -> bytes:
+        with self.caps_lock:
+            if time.monotonic() >= self.caps_expiry:
+                pending = {
+                    self.workers.submit(self.prowlarr.capabilities, indexer): indexer
+                    for indexer in self.settings.indexer_ids
+                }
+                done, outstanding = wait(pending, timeout=self.settings.timeout)
+                known = {
+                    indexer: self.indexer_caps[indexer] for indexer in self.settings.indexer_ids
+                    if indexer in self.indexer_caps
+                }
+                for future in outstanding:
+                    future.cancel()
+                for future in done:
+                    try:
+                        known[pending[future]] = future.result()
+                    except UpstreamError:
+                        continue
+                self.indexer_caps = known
+                ttl = CAPS_TTL if len(known) == len(self.settings.indexer_ids) else 10
+                self.caps_expiry = time.monotonic() + ttl
+
+            supported = [caps for caps, _ in self.indexer_caps.values()]
+            if not supported:
+                return CAPS
+            common = {}
+            for kind, allowed in SUPPORTED_SEARCH_PARAMS.items():
+                fields = allowed.intersection(*(caps.get(kind, frozenset()) for caps in supported))
+                if fields & {"q", "imdbid", "tmdbid", "tvdbid"}:
+                    common[kind] = fields
+            return render_caps(common)
 
     def search(self, request: NewznabRequest) -> bytes:
         person = self.settings.people.get(key_digest(request.key))
@@ -53,14 +95,8 @@ class SearchService:
         if request.kind == "probe":
             return rss([])
 
-        page_key = (
-            person.name, request.kind, tuple(sorted(request.ids.items())),
-            request.air_date if request.air_date else (
-                int(request.season) if request.season is not None else None,
-                int(request.episode) if request.episode is not None else None,
-            ),
-        )
-        category = 2000 if request.kind == "movie" else 5000
+        page_key = (person.name, tuple(sorted(request.upstream_params.items())))
+        category = {"movie": 2000, "series": 5000}.get(request.kind)
         if request.offset:
             with self.lock:
                 cached = self.snapshots.get(page_key)
@@ -72,10 +108,7 @@ class SearchService:
             raise RequestError(503, 900, "Search capacity reached")
         try:
             self.state.admit(person.name, person.daily_limit)
-            media = self.metadata.resolve(
-                request.kind, request.ids, request.season, request.episode,
-            )
-            results = self.collect(media)
+            results = self.collect(request)
             with self.lock:
                 self.snapshots[page_key] = (time.monotonic() + PAGE_TTL, results)
                 self.snapshots.move_to_end(page_key)
@@ -86,22 +119,61 @@ class SearchService:
             self.capacity.release()
 
     @staticmethod
-    def render_page(results: list[dict], request: NewznabRequest, category: int) -> bytes:
+    def render_page(results: list[dict], request: NewznabRequest, category: int | None) -> bytes:
         offset = request.offset
         return rss(
             results[offset:offset + request.limit], offset, len(results), category=category,
         )
 
-    def collect(self, media: Media) -> list[dict]:
-        variants = plan_queries(media)[:self.settings.variants]
+    def collect(self, request: NewznabRequest) -> list[dict]:
+        deadline = time.monotonic() + self.settings.search_timeout
+        baseline = self._fetch_pages([request.upstream_params], deadline, request.limit, 1)
+        if not baseline:
+            raise RequestError(502, 900, "Indexers unavailable")
+        native = [release for page in baseline for release in page.releases]
+        additional = []
+        if request.ids and self.settings.variants > 1:
+            additional = self._supplements(request, native, deadline)
+        return self._render_results(deduplicate_releases([*native, *additional]))
+
+    def _supplements(self, request: NewznabRequest, native: list[Release], deadline: float) -> list[Release]:
+        if time.monotonic() >= deadline:
+            return []
+        ids = dict(request.ids)
+        if ids and "imdbid" not in ids:
+            matching_imdb = set()
+            for release in native:
+                observed = {"tmdbid": release.tmdb_id, "tvdbid": release.tvdb_id}
+                if release.imdb_id and all(observed[key] == value for key, value in ids.items()):
+                    matching_imdb.add(release.imdb_id)
+            if len(matching_imdb) == 1:
+                ids["imdbid"] = matching_imdb.pop()
+        try:
+            media = self.metadata.resolve(
+                request.kind, ids, request.season, request.episode, query=request.query,
+            )
+        except (MetadataError, ValueError):
+            return []
+        variants = plan_supplements(media, request.upstream_params)[:self.settings.variants - 1]
         if not variants:
-            raise RequestError(502, 900, "Search metadata unavailable")
+            return []
+        if category := request.upstream_params.get("cat"):
+            variants = [dict(variant, cat=category) for variant in variants]
+        pages = self._fetch_pages(variants, deadline, self.settings.page_size, self.settings.pages)
+        return merge_releases(media, (page.releases for page in pages), relevance=supplement_relevance)
+
+    def _fetch_pages(
+        self, variants: list[dict[str, str]], deadline: float, limit: int, max_pages: int,
+    ) -> list[Page]:
         tasks = deque(
             (indexer, variant, 0, 1)
             for variant in range(len(variants))
             for indexer in self.settings.indexer_ids
         )
-        deadline = time.monotonic() + self.settings.search_timeout
+        limits = {
+            indexer: min(limit, self.indexer_caps.get(indexer, ({}, None))[1] or MAX_LIMIT)
+            for indexer in self.settings.indexer_ids
+        }
         active = {}
         pages = {}
         seen = {}
@@ -117,7 +189,7 @@ class SearchService:
                     indexer, variant, offset, _ = task
                     future = self.workers.submit(
                         self.prowlarr.search, indexer, variants[variant],
-                        offset, self.settings.page_size,
+                        offset, limits[indexer],
                     )
                     active[future] = task
                 done, _ = wait(active, timeout=remaining, return_when=FIRST_COMPLETED)
@@ -129,14 +201,14 @@ class SearchService:
                         failures += 1
                         continue
 
-                    pages[(variant, indexer, offset)] = page.releases
+                    pages[(variant, indexer, offset)] = page
                     keys = {(item.guid, item.download_url) for item in page.releases}
                     earlier = seen.setdefault((variant, indexer), set())
                     next_offset = offset + page.count
                     has_more = next_offset < page.total if page.total is not None else (
-                        page.count >= self.settings.page_size
+                        page.count >= limits[indexer]
                     )
-                    if page_number < self.settings.pages and page.count and keys - earlier and has_more:
+                    if page_number < max_pages and page.count and keys - earlier and has_more:
                         # Finish paginating the higher-priority queries while
                         # their results can still make the search deadline.
                         tasks.appendleft((indexer, variant, next_offset, page_number + 1))
@@ -145,12 +217,11 @@ class SearchService:
             for future in active:
                 future.cancel()
 
-        if not pages:
-            raise RequestError(502, 900, "Indexers unavailable")
-        partial = bool(failures or tasks or active)
-        if partial:
+        if failures or tasks or active:
             LOG.info("Search completed with partial indexer responses")
-        releases = merge_releases(media, (pages[key] for key in sorted(pages)))
+        return [pages[key] for key in sorted(pages)]
+
+    def _render_results(self, releases: list[Release]) -> list[dict]:
         releases = [
             item for item in releases
             if self.settings.prowlarr_key not in item.title
@@ -264,7 +335,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             request = parse_request(query)
             if request.kind == "caps":
-                self.send_data(200, CAPS, "application/xml")
+                self.send_data(200, self.server.service.capabilities(), "application/xml")
                 return
             data = self.server.service.search(request)
         except NewznabError as error:

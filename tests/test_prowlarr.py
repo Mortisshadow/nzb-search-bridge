@@ -43,6 +43,45 @@ class ProwlarrTests(unittest.TestCase):
     def setUp(self):
         self.server_state.update(paths=[], keys=[], redirect=None, body=b"", status=200)
 
+    def test_capabilities_uses_indexer_api_credentials_and_reports_supported_searches(self):
+        self.server_state["body"] = b'''<caps xmlns="urn:newznab">
+          <limits default="25" max="100"/>
+          <searching>
+            <search available="yes" supportedParams="Q,q"/>
+            <movie-search available="yes" supportedParams=" q, IMDBID, spaced token, "/>
+            <tv-search available="no" supportedParams="q,season,ep"/>
+            <music-search available="yes" supportedParams="q"/>
+          </searching>
+          <categories><tv-search available="yes" supportedParams="tvdbid"/></categories>
+        </caps>'''
+        client = Prowlarr(self.base_url, "secret", timeout=2)
+        searches, max_results = client.capabilities(12)
+        self.assertEqual(searches, {"search": frozenset({"q"}), "movie": frozenset({"q", "imdbid"})})
+        self.assertEqual(max_results, 100)
+        self.assertEqual(self.server_state["paths"], ["/base/12/api?t=caps"])
+        self.assertEqual(self.server_state["keys"], ["secret"])
+
+    def test_capabilities_maps_tv_search_without_positive_page_limit(self):
+        self.server_state["body"] = b'''<caps><limits default="25" max="0"/>
+          <searching><tv-search available="yes" supportedParams="TVDBID,season,ep"/></searching>
+        </caps>'''
+        client = Prowlarr(self.base_url, "secret", timeout=2)
+        self.assertEqual(client.capabilities(12), ({"tvsearch": frozenset({"tvdbid", "season", "ep"})}, None))
+
+    def test_invalid_capabilities_are_sanitized(self):
+        client = Prowlarr(self.base_url, "secret", timeout=2)
+        bodies = (
+            b'<error description="secret"/>',
+            b'<caps>secret',
+            b'<?xml version="1.0" encoding="secret"?><caps/>',
+            '<!DOCTYPE caps SYSTEM "secret"><caps/>'.encode("utf-16"),
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                self.server_state["body"] = body
+                with self.assertRaisesRegex(UpstreamError, "^Invalid Prowlarr capabilities$"):
+                    client.capabilities(12)
+
     def test_search_uses_indexer_api_credentials_and_returns_page_count(self):
         self.server_state["body"] = b'''<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/">
           <channel><newznab:response total="9"/><item>
@@ -50,6 +89,8 @@ class ProwlarrTests(unittest.TestCase):
             <link>/base/12/download?token=abc</link><pubDate>Tue, 02 Dec 2025 12:00:00 GMT</pubDate>
             <prowlarrindexer id="12">Test Indexer</prowlarrindexer><size>1234</size>
             <newznab:attr name="language" value="de"/><newznab:attr name="subs" value="en"/>
+            <newznab:attr name="imdb" value="tt1234567"/><newznab:attr name="tmdbid" value="42"/>
+            <newznab:attr name="tvdbid" value="84"/>
           </item><item><title>unusable</title><link>https://evil.invalid/file</link></item></channel>
         </rss>'''
         client = Prowlarr(self.base_url, "secret", timeout=2)
@@ -62,6 +103,9 @@ class ProwlarrTests(unittest.TestCase):
         self.assertEqual(page.releases[0].indexer, "Test Indexer")
         self.assertEqual(page.releases[0].audio_languages, ("de",))
         self.assertEqual(page.releases[0].subtitle_languages, ("en",))
+        self.assertEqual(page.releases[0].imdb_id, "tt1234567")
+        self.assertEqual(page.releases[0].tmdb_id, "42")
+        self.assertEqual(page.releases[0].tvdb_id, "84")
         self.assertIn("/base/12/api?", self.server_state["paths"][0])
         self.assertEqual(self.server_state["keys"][0], "secret")
         self.assertNotIn("secret", self.server_state["paths"][0])
