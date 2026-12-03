@@ -199,13 +199,13 @@ def plan_supplements(media: Media, baseline: Mapping[str, str]) -> list[dict[str
     episode_tag = f"{season_tag}E{episode:02d}" if season_tag and episode is not None else ""
     air_date = media.episodeAirDate.replace("-", " ") if media.episodeAirDate else ""
     absolute = media.absoluteEpisode if media.anime else None
-    if episode_tag:
-        add_text(primary, episode_tag)
     if air_date:
         add_text(primary, air_date)
     if season_tag or not air_date:
-        add_text(primary, season_tag)
         add_text(primary, f"{season_tag} German".strip())
+        add_text(primary, season_tag)
+    if episode_tag:
+        add_text(primary, episode_tag)
     if absolute:
         add_text(primary, f"{absolute:02d}")
     if german:
@@ -249,7 +249,7 @@ _TITLE_WORD = re.compile(r"[^\W_]+")
 _RELEASE_GROUP = re.compile(r"^(?:\s*\[[^\[\]\r\n]+\]\s*)+")
 _RELEASE_YEAR = re.compile(r"((?:19|20)\d{2})(?=$|[\W_])")
 _LANGUAGE_TAG = r"(?:german|deutsch|english|multi|dual(?:[ ._-]+audio)?|dubs?|dubbed|subs?|subbed)"
-_LEADING_LANGUAGE = re.compile(rf"(?i)(?:{_LANGUAGE_TAG}(?:[ ._()\[\]\-–—]+|$))+")
+_LEADING_LANGUAGE = re.compile(rf"(?i)^(?:{_LANGUAGE_TAG}(?:[ ._()\[\]\-–—]+|$))+")
 _RELEASE_TAG = re.compile(
     rf"(?i)(?:{_LANGUAGE_TAG}|\d{{3,4}}[pi]|4k|uhd|hd|hdr10|hdr|dolby|dv|"
     r"complete|komplett|pack|dl|web|webdl|webrip|bluray|bd|bdmv|bdrip|brrip|bdremux|dvd|dvdrip|hdtv|"
@@ -326,6 +326,8 @@ def _supplement_series_rank(media: Media, tail: str) -> int:
     if pack := _SEASONS.match(tail):
         first, last = int(pack[1]), int(pack[2] or pack[1])
         rest = _trim_release_tail(tail[pack.end():])
+        if year := _RELEASE_YEAR.match(rest):
+            rest = _trim_release_tail(rest[year.end():])
         if rest and not _RELEASE_TAG.match(rest):
             return 0
         return 2 if not coordinates or any(first <= s <= last for s, _ in coordinates) else 0

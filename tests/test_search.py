@@ -42,7 +42,7 @@ class SupplementalSearchTests(unittest.TestCase):
     def test_plans_german_season_and_absolute_text_before_id_fallback(self):
         queries = plan_supplements(self.anime, self.baseline)
         self.assertEqual([query.get("q") for query in queries[:4]], [
-            "My Hero Academia S06E01", "My Hero Academia S06", "My Hero Academia S06 German",
+            "My Hero Academia S06 German", "My Hero Academia S06", "My Hero Academia S06E01",
             "My Hero Academia 114",
         ])
         self.assertEqual([query for query in queries if query["t"] == "tvsearch"], [
@@ -60,7 +60,7 @@ class SupplementalSearchTests(unittest.TestCase):
         })
         baseline = {"t": "tvsearch", "tvdbid": "42", "season": "2026", "ep": "11/03"}
         queries = [query["q"] for query in plan_supplements(media, baseline)]
-        self.assertEqual(queries[:3], ["星の旅 序章 S02E07", "星の旅 序章 2026 11 03", "星の旅 序章 S02"])
+        self.assertEqual(queries[:4], ["星の旅 序章 2026 11 03", "星の旅 序章 S02 German", "星の旅 序章 S02", "星の旅 序章 S02E07"])
         self.assertIn("星の旅 序章 19", queries)
         self.assertIn("星の旅 序章 08", queries)
 
@@ -87,6 +87,16 @@ class SupplementalSearchTests(unittest.TestCase):
         combined = merge_releases(self.anime, [releases])
         self.assertEqual(set(combined), set(releases))
         self.assertEqual(combined[-1], releases[-1])
+
+    def test_season_packs_keep_language_markers_after_the_season(self):
+        titles = (
+            "My.Hero.Academia.S06.German.ML.ANiME.1080p.WEB.H264-WAREZCX",
+            "My.Hero.Academia.S06.German.ANIME.DL.AAC.720p.WebDL.h264-snk",
+            "My.Hero.Academia.S06.2016.GERMAN.aac.1080p.WEB.h265-FritzBox",
+        )
+        for title in titles:
+            with self.subTest(title=title):
+                self.assertEqual(supplement_relevance(self.anime, self.release(title)), 2)
 
     def test_rejects_mismatched_title_or_numbering_even_with_a_matched_id(self):
         rejected = [
@@ -202,7 +212,7 @@ class CoverageFixtures(unittest.TestCase):
                        "Severance.2022.S02.German.DL.Atmos.1080p.ATVP.WEB.H264-ZeroTwo", 5000)
         feed = {"Severance S02E03": [episode], "Severance S02": [pack]}
         baseline = {"t": "tvsearch", "tvdbid": "371980", "season": "2", "ep": "3"}
-        queries = plan_supplements(media, baseline)[:2]
+        queries = plan_supplements(media, baseline)[:3]
         self.assertEqual(merge_releases(media, (feed.get(query.get("q"), []) for query in queries)),
                          [episode, pack])
 
