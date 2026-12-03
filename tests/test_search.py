@@ -216,6 +216,22 @@ class CoverageFixtures(unittest.TestCase):
         self.assertEqual(merge_releases(media, (feed.get(query.get("q"), []) for query in queries)),
                          [episode, pack])
 
+    def test_severance_packs_with_repeated_season_or_release_tags(self):
+        media = parse_media({
+            "id": "tt11280740", "kind": "series", "titles": ["Severance"], "season": 2, "episode": 3,
+        })
+        titles = (
+            "Severance.(2022).Season.2.S02.(2160p.ATVP.WEB-DL.x265.HEVC.10bit.DDP.5.1.Vyndros)",
+            "Severance.S02.Hybrid.MULTI.2160p.WEB-DL.DV.HDR.H265-AOC",
+            "Severance.S02.NORDiC.1080p.ATVP.WEB-DL.H.264-NORViNE",
+        )
+        for title in titles:
+            with self.subTest(title=title):
+                release = Release(1, "Fixture", "pack", "https://one/pack", title, 5000)
+                self.assertEqual(supplement_relevance(media, release), 2)
+        other = Release(1, "Fixture", "other", "https://one/other", "Severance.Season.2.S03.1080p", 5000)
+        self.assertEqual(supplement_relevance(media, other), 0)
+
     def test_localized_film_and_absolute_anime_fill_missing_title_results(self):
         cases = [
             (

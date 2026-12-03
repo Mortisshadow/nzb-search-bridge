@@ -253,7 +253,7 @@ _LEADING_LANGUAGE = re.compile(rf"(?i)^(?:{_LANGUAGE_TAG}(?:[ ._()\[\]\-–—]+
 _RELEASE_TAG = re.compile(
     rf"(?i)(?:{_LANGUAGE_TAG}|\d{{3,4}}[pi]|4k|uhd|hd|hdr10|hdr|dolby|dv|"
     r"complete|komplett|pack|dl|web|webdl|webrip|bluray|bd|bdmv|bdrip|brrip|bdremux|dvd|dvdrip|hdtv|"
-    r"remux|proper|repack|imax|extended|unrated|internal|limited|[hx][ ._-]?26[45]|hevc|av1)"
+    r"remux|proper|repack|imax|extended|unrated|internal|limited|hybrid|nordic|[hx][ ._-]?26[45]|hevc|av1)"
     r"(?=$|[\W_])"
 )
 
@@ -328,6 +328,9 @@ def _supplement_series_rank(media: Media, tail: str) -> int:
         rest = _trim_release_tail(tail[pack.end():])
         if year := _RELEASE_YEAR.match(rest):
             rest = _trim_release_tail(rest[year.end():])
+        if repeated := _SEASONS.match(rest):
+            if (first, last) == (int(repeated[1]), int(repeated[2] or repeated[1])):
+                rest = _trim_release_tail(rest[repeated.end():])
         if rest and not _RELEASE_TAG.match(rest):
             return 0
         return 2 if not coordinates or any(first <= s <= last for s, _ in coordinates) else 0
