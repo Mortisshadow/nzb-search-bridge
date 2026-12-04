@@ -27,7 +27,7 @@ jobs:
       - name: Test with simulated indexers
         run: python -m unittest discover -s tests -v
       - name: Build gateway image
-        run: docker build -t nzb-search:local .
+        run: docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t nzb-search:local .
       - name: Pull official AIOStreams image
         run: docker pull ghcr.io/viren070/aiostreams:v2.38.1
       - name: Exercise two API keys with official AIOStreams
@@ -35,9 +35,37 @@ jobs:
           AIOSTREAMS_IMAGE: ghcr.io/viren070/aiostreams:v2.38.1
         run: python tests/official_smoke.py
       - name: Save gateway image
+        shell: bash
         run: docker save nzb-search:local | gzip > nzb-search-image.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: nzb-search-amd64
           path: nzb-search-image.tar.gz
+          if-no-files-found: error
           retention-days: 7
+
+  release:
+    name: Publish Docker image to GitHub Releases
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    needs: gateway
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: nzb-search-amd64
+      - name: Publish image archive and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets > release.json 2>/dev/null; then
+            jq -e '(.isDraft | not) and ((["nzb-search-image.tar.gz", "nzb-search-image.tar.gz.sha256"] - [.assets[].name]) | length == 0)' release.json > /dev/null
+            exit 0
+          fi
+          sha256sum nzb-search-image.tar.gz > nzb-search-image.tar.gz.sha256
+          gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            nzb-search-image.tar.gz nzb-search-image.tar.gz.sha256
