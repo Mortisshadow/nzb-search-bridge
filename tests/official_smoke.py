@@ -34,6 +34,7 @@ def run(container, network, alias, image, *, env=None, mounts=(), command=()):
 
 
 def main():
+    benchmark = os.environ.get("EPISODE_BENCH") == "1"
     aiostreams_image = os.environ["AIOSTREAMS_IMAGE"]
     gateway_image = os.environ.get("GATEWAY_IMAGE", "nzb-search:local")
     suffix = secrets.token_hex(4)
@@ -74,7 +75,7 @@ def main():
             run(gateway, network, "gateway", gateway_image, env={
                 "PROWLARR_URL": FIXTURE_URL,
                 "PROWLARR_API_KEY": prowlarr_key,
-                "PROWLARR_INDEXER_IDS": "1,2",
+                "PROWLARR_INDEXER_IDS": "1" if benchmark else "1,2",
                 "NZB_GRAB_URL": GATEWAY_URL,
                 "NZB_PEOPLE": "/config/people.json",
                 "NZB_DB": "/data/nzb-search.sqlite3",
@@ -98,6 +99,17 @@ def main():
                 "USENET_VERIFY_CONTENT": "false",
                 "USENET_MATROSKA_HOLE_FILL": "false",
             })
+            if benchmark:
+                for service in ("sonarr", "sab"):
+                    docker("network", "connect", network, service)
+                try:
+                    docker("exec", fixture, "python", "/fixture/episode.py",
+                           people["unlimited"]["api_key"], playback_auth, prowlarr_key,
+                           os.environ["SONARR_KEY"], os.environ["SAB_KEY"])
+                finally:
+                    for service in ("sonarr", "sab"):
+                        docker("network", "disconnect", network, service)
+                return
             docker(
                 "exec", fixture, "python", "/fixture/check.py",
                 people["limited"]["api_key"], people["unlimited"]["api_key"], playback_auth, prowlarr_key,

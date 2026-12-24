@@ -31,6 +31,17 @@ jobs:
           docker stop sonarr sab
           docker cp sonarr:/config ./sonarr
           docker cp sab:/config ./sab
-          ls sonarr sab
-          sqlite3 sonarr/sonarr.db '.schema Series' '.schema Episodes'
-          grep -E '^(host|port|inet_exposure|host_whitelist|api_warnings|local_ranges) =' sab/sabnzbd.ini
+          sqlite3 sonarr/sonarr.db < tests/fixtures/official/episode.sql
+          sed -i 's/^host_whitelist =.*/host_whitelist = sab,/' sab/sabnzbd.ini
+          docker cp sonarr/sonarr.db sonarr:/config/sonarr.db
+          docker cp sab/sabnzbd.ini sab:/config/sabnzbd.ini
+          docker start sonarr sab
+          docker build -t nzb-search:local .
+          docker pull "$AIOSTREAMS_IMAGE"
+          export SONARR_KEY=$(sed -n 's/.*<ApiKey>\(.*\)<\/ApiKey>.*/\1/p' sonarr/config.xml)
+          export SAB_KEY=$(sed -n 's/^api_key = //p' sab/sabnzbd.ini)
+          test -n "$SONARR_KEY" && test -n "$SAB_KEY" || exit 1
+          echo "::add-mask::$SONARR_KEY"
+          echo "::add-mask::$SAB_KEY"
+          EPISODE_BENCH=1 python tests/official_smoke.py | tee results.log
+          grep '^BENCH ' results.log >> "$GITHUB_STEP_SUMMARY"
