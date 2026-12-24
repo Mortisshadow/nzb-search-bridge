@@ -7,6 +7,8 @@ import secrets
 import subprocess
 from tempfile import TemporaryDirectory
 
+from fixtures.official.media import EPISODE_BYTES
+
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "official"
 FIXTURE_URL = "http://fixture:8080"
@@ -113,6 +115,12 @@ def main():
                            people["unlimited"]["api_key"], playback_auth, prowlarr_key,
                            os.environ["SONARR_KEY"] if services else "",
                            os.environ["SAB_KEY"] if services else "", mode)
+                    if services:
+                        completed = Path(directory) / "complete"
+                        docker("cp", "sab:/config/fixture-complete", str(completed))
+                        episode, = completed.rglob("*.mkv")
+                        assert episode.read_bytes() == EPISODE_BYTES, "SABnzbd file differs from fixture"
+                        print(f"BENCH SABnzbd verified_file_bytes={len(EPISODE_BYTES)}", flush=True)
                 finally:
                     for service in connected:
                         docker("network", "disconnect", network, service)

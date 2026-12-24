@@ -2,12 +2,11 @@
 import json
 import os
 import sys
-from urllib.error import HTTPError
+import time
 from urllib.parse import urlencode
-from urllib.request import Request, build_opener
 
 from check import (
-    AIOSTREAMS, DIRECT_INDEXER, GATEWAY, NATIVE_PLAYBACK, STATS, NoRedirect, add_user,
+    AIOSTREAMS, DIRECT_INDEXER, GATEWAY, STATS, add_user,
     get_json, lookup, play_episode, request, wait_ready,
 )
 from media import SERIES, EPISODE_TITLE, PACK
@@ -48,27 +47,28 @@ def report(name, before, middle, outcome):
 
 
 def check_missing_article(url):
-    # A missing article may fail either during resolution or on the first read.
-    # Never follow an arbitrary failure redirect and never log signed URLs.
-    opener = build_opener(NoRedirect())
-    for step in range(2):
-        headers = {"Range": "bytes=0-63"} if step else {}
-        try:
-            response = opener.open(Request(url, headers=headers), timeout=40)
-        except HTTPError as error:
-            response = error
-        with response:
-            target = response.headers.get("Location", "")
-            if not step and response.status == 307 and target.startswith(AIOSTREAMS + NATIVE_PLAYBACK):
-                url = target
-                continue
-            print(f"Missing article: step={step} status={response.status}", flush=True)
-            assert response.status in (404, 410, 502, 503), "Expected an unavailable episode"
-            break
+    # The pinned release redirects to a static error clip. Do not fetch it.
+    headers, _ = request(url, status=307)
+    assert headers.get("Location") == "/static/download_failed.mp4"
     stats = get_json(STATS)
     article = PACK[1][0]
     assert stats.get(f"missing:{article}", 0) > 0, "The provider never received the request"
     assert stats.get(f"body:{article}", 0) == 0, "The provider served the missing article"
+
+
+def complete_job(job_id):
+    bodies = f"body:{PACK[1][0]}"
+    initial = get_json(STATS)[bodies]
+    assert sab("resume")["status"]
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        for job in sab("history")["history"]["slots"]:
+            if job["nzo_id"] == job_id and job["status"] in ("Completed", "Failed"):
+                assert job["status"] == "Completed", job.get("fail_message")
+                assert get_json(STATS)[bodies] > initial, "No new article delivered to SABnzbd"
+                return
+        time.sleep(1)
+    raise TimeoutError("SABnzbd did not finish the synthetic job")
 
 
 wait_ready(GATEWAY + "/healthz")
@@ -89,6 +89,9 @@ if mode == "direct":
     sys.exit(0)
 
 print("Sonarr", sonarr("system/status")["version"], "SABnzbd", sab("version"))
+sab("set_config", section="misc", keyword="complete_dir", value="/config/fixture-complete")
+sab("set_config", section="servers", keyword="fixture", host="fixture", port=1119,
+    enable=1, connections=1, ssl=0, priority=0)
 assert sab("pause")["status"]
 sab("set_config", section="categories", keyword="tv", name="tv", dir="tv")
 categories = sab("get_cats")["categories"]
@@ -104,5 +107,9 @@ middle = counts()
 assert any(r["title"] == EPISODE_TITLE for r in releases), (len(releases), before, middle)
 release = next(r for r in releases if r["title"] == EPISODE_TITLE)
 sonarr("release", {"guid": release["guid"], "indexerId": release["indexerId"]})
-assert any(EPISODE_TITLE in job["filename"] for job in sab("queue")["queue"]["slots"])
+queued = sab("queue")["queue"]
+assert queued["paused"]
+job_id, = [job["nzo_id"] for job in queued["slots"] if EPISODE_TITLE in job["filename"]]
 report("Sonarr+SABnzbd", before, middle, "queued_paused")
+complete_job(job_id)
+report("Sonarr+SABnzbd", before, middle, "job_completed")

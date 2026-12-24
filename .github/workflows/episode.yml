@@ -49,7 +49,7 @@ jobs:
           test -n "$SONARR_KEY" && test -n "$SAB_KEY" || exit 1
           echo "::add-mask::$SONARR_KEY"
           echo "::add-mask::$SAB_KEY"
-          for missing in 0 1; do
+          for missing in 1 0; do
             for mode in direct bridge; do
               EPISODE_BENCH=1 EPISODE_MODE="$mode" FIXTURE_MISSING_ARTICLE="$missing" \
                 python tests/official_smoke.py | tee -a results.log
