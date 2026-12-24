@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        backend: [fixture, prowlarr]
+        backend: [fixture, prowlarr, files, expired]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -29,7 +29,7 @@ jobs:
           sonarr=$!
           pull "$SAB_IMAGE" &
           sab=$!
-          if [[ "$EPISODE_BACKEND" == prowlarr ]]; then
+          if [[ "$EPISODE_BACKEND" != fixture ]]; then
             export PROWLARR_IMAGE=docker.io/linuxserver/prowlarr:latest
             pull "$PROWLARR_IMAGE"
           fi

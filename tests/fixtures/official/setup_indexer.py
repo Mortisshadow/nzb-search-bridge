@@ -5,8 +5,9 @@ import sys
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import xml.etree.ElementTree as ET
 
-from check import STATS, wait_ready
+from check import STATS, request, wait_ready
 
 ROOT = "http://prowlarr:9696/api/v1/"
 
@@ -45,3 +46,17 @@ assert not values, "Missing Newznab settings"
 item.update(name="Fixture", enable=True, appProfileId=api("appprofile")[0]["id"], priority=25)
 saved = api("indexer", item)
 assert saved["id"] == 1 and saved["enable"] and saved["implementation"] == "Newznab"
+
+tickets = json.loads(os.environ["FIXTURE_TICKETS"])
+if tickets:
+    # Check Prowlarr's first hop separately before measuring either client.
+    # The control request must never follow the redirect with the API header.
+    wait_ready("http://files:8080/stats")
+    base = os.environ["INDEXER_BASE"]
+    auth = {"X-Api-Key": sys.argv[1]}
+    _, feed = request(base + "/api?t=search&cat=5000", headers=auth)
+    link = ET.fromstring(feed).findtext("./channel/item/link")
+    assert link and link.startswith(base + "/download?")
+    headers, _ = request(link, headers=auth, status=301)
+    assert headers.get("Location") == "http://files:8080/nzb?ticket=" + tickets["episode"]
+    print("BENCH Prowlarr redirect=301 location=ticket_only", flush=True)

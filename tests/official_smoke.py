@@ -15,6 +15,7 @@ from fixtures.official.media import EPISODE_BYTES
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "official"
 FIXTURE_URL = "http://fixture:8080"
 PROWLARR_URL = "http://prowlarr:9696"
+FILES_URL = "http://files:8080"
 GATEWAY_URL = "http://gateway:8080"
 AIOSTREAMS_URL = "http://aiostreams:3000"
 
@@ -57,7 +58,10 @@ def read_prowlarr_key(container):
 def main():
     benchmark = os.environ.get("EPISODE_BENCH") == "1"
     mode = os.environ["EPISODE_MODE"] if benchmark else None
-    real = benchmark and os.environ.get("EPISODE_BACKEND") == "prowlarr"
+    scenario = os.environ.get("EPISODE_BACKEND", "fixture") if benchmark else "fixture"
+    assert scenario in ("fixture", "prowlarr", "files", "expired")
+    real = scenario != "fixture"
+    separate = scenario in ("files", "expired")
     backend = PROWLARR_URL if real else FIXTURE_URL
     missing = benchmark and os.environ.get("FIXTURE_MISSING_ARTICLE") == "1"
     aiostreams_image = os.environ["AIOSTREAMS_IMAGE"]
@@ -68,6 +72,10 @@ def main():
     gateway = f"{network}-gateway"
     aiostreams = f"{network}-aiostreams"
     prowlarr = f"{network}-prowlarr"
+    files = f"{network}-files"
+    tickets = {variant: secrets.token_urlsafe(32) for variant in (
+        "episode", "alternate_episode", "pack", "german_pack"
+    )} if separate else {}
     people = {
         "unlimited": {"api_key": secrets.token_hex(24), "daily_limit": None},
         "limited": {"api_key": secrets.token_hex(24), "daily_limit": 2},
@@ -103,13 +111,19 @@ def main():
             if mode == "sonarr":
                 private.extend([os.environ["SONARR_KEY"], os.environ["SAB_KEY"]])
             if os.environ.get("GITHUB_ACTIONS"):
-                for value in [indexer_key, *private]:
+                for value in [indexer_key, *private, *tickets.values()]:
                     print(f"::add-mask::{value}", flush=True)
+            fixture_env = {
+                "FIXTURE_INDEXER_KEY": indexer_key, "FIXTURE_MISSING_ARTICLE": "1" if missing else "0",
+                "FIXTURE_PRIVATE": json.dumps(private), "INDEXER_BASE": f"{backend}/1",
+                "EPISODE_BACKEND": scenario, "FIXTURE_TICKETS": json.dumps(tickets),
+            }
+            if separate:
+                run(files, network, "files", gateway_image, env=fixture_env, mounts=((FIXTURES, "/fixture"),),
+                    command=("python", "/fixture/serve.py", "files"))
             run(
                 fixture, network, "fixture", gateway_image,
-                env={"FIXTURE_INDEXER_KEY": indexer_key, "FIXTURE_MISSING_ARTICLE": "1" if missing else "0",
-                     "FIXTURE_PRIVATE": json.dumps(private), "INDEXER_BASE": f"{backend}/1",
-                     "EPISODE_BACKEND": "prowlarr" if real else "fixture"},
+                env=fixture_env,
                 mounts=((FIXTURES, "/fixture"),),
                 command=("python", "/fixture/serve.py"),
             )
@@ -117,7 +131,7 @@ def main():
                 docker("exec", fixture, "python", "/fixture/setup_indexer.py", prowlarr_key)
             run(gateway, network, "gateway", gateway_image, env={
                 "PROWLARR_URL": backend,
-                "PROWLARR_REDIRECT_HOSTS": FIXTURE_URL if real else "",
+                "PROWLARR_REDIRECT_HOSTS": FILES_URL if separate else FIXTURE_URL if real else "",
                 "PROWLARR_API_KEY": prowlarr_key,
                 "PROWLARR_INDEXER_IDS": "1" if benchmark else "1,2",
                 "NZB_GRAB_URL": GATEWAY_URL,
@@ -154,7 +168,7 @@ def main():
                            people["unlimited"]["api_key"], playback_auth, prowlarr_key,
                            os.environ["SONARR_KEY"] if services else "",
                            os.environ["SAB_KEY"] if services else "", mode)
-                    if services:
+                    if services and scenario != "expired":
                         completed = Path(directory) / "complete"
                         docker("cp", "sab:/config/fixture-complete", str(completed))
                         episode, = completed.rglob("*.mkv")
@@ -190,7 +204,7 @@ with sqlite3.connect(os.environ["NZB_DB"]) as db:
         finally:
             subprocess.run(
                 ("docker", "rm", "--force", "--volumes", fixture, gateway, aiostreams,
-                 *([prowlarr] if real else [])),
+                 *([prowlarr] if real else []), *([files] if separate else [])),
                 check=False, stdout=subprocess.DEVNULL,
             )
             subprocess.run(

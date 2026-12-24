@@ -7,6 +7,7 @@ import json
 import os
 import re
 import socketserver
+import sys
 from threading import Lock, Thread
 from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 import xml.etree.ElementTree as ET
@@ -21,6 +22,7 @@ GROUP = "alt.binaries.fixture"
 PUBLISHED = 1735603200
 UPSTREAM_KEY = os.environ["FIXTURE_INDEXER_KEY"]
 PRIVATE = json.loads(os.environ["FIXTURE_PRIVATE"])
+TICKETS = json.loads(os.environ["FIXTURE_TICKETS"])
 RELEASE_SIZES = {"alternate_episode": "450000000", "pack": "1000000000", "german_pack": "1100000000"}
 events = Counter()
 events_lock = Lock()
@@ -31,21 +33,26 @@ def record(event):
         events[event] += 1
 
 
-def check_boundary(request, headers, operation, params):
+def check_boundary(request, headers, operation, params, *, files=False):
     """Keep only contract checks. Never store traffic, user agents, or key values."""
     phase = "grab" if operation == "download" else "caps" if params.get("t") == "caps" else "search"
     record(f"checked:{phase}")
-    if headers.get("Host") != "fixture:8080":
+    if headers.get("Host") != ("files:8080" if files else "fixture:8080"):
         record("unexpected_host")
     if any(field in headers for field in ("Cookie", "Authorization", "Proxy-Authorization",
-                                          "Forwarded", "X-Forwarded-For", "X-Real-IP", "Referer")):
+                                          "Forwarded", "X-Forwarded-For", "X-Real-IP", "Referer",
+                                          "X-Forwarded-Host", "X-Forwarded-Proto", "Origin")):
         record("private_header")
+    if headers.get("Content-Length", "0") != "0" or "Transfer-Encoding" in headers:
+        record("unexpected_body")
+    protected = [*PRIVATE, UPSTREAM_KEY] if files else PRIVATE
     header_values = [unquote(value) for _, value in headers.items()]
-    query = unquote(request.query)
-    if any(token in value for value in header_values for token in PRIVATE):
+    if any(token in value for value in header_values for token in protected):
         record("internal_header_key")
-    if any(token in query for token in PRIVATE):
-        record("internal_query_key")
+    if any(token in unquote(request.geturl()) for token in protected):
+        record("internal_url_key")
+    if any(ticket in value for value in header_values for ticket in TICKETS.values()):
+        record("ticket_in_header")
     if "X-Api-Key" in headers:
         record(f"key_header:{phase}")
     if params.get("apikey") == UPSTREAM_KEY:
@@ -99,8 +106,11 @@ def newznab_feed(indexer, items):
     ET.SubElement(channel, f"{{{NEWZNAB}}}response", {"offset": "0", "total": str(len(items))})
     for media, variant in items:
         imdb, _, kind = media
-        query = urlencode({"id": imdb, "release": variant, "apikey": UPSTREAM_KEY})
-        url = f"http://fixture:8080/{indexer}/download?{query}"
+        if TICKETS:
+            url = f"http://files:8080/nzb?ticket={TICKETS[variant]}"
+        else:
+            query = urlencode({"id": imdb, "release": variant, "apikey": UPSTREAM_KEY})
+            url = f"http://fixture:8080/{indexer}/download?{query}"
         item = ET.SubElement(channel, "item")
         ET.SubElement(item, "title").text = release_title(media, variant)
         ET.SubElement(item, "guid").text = f"{indexer}:{imdb}:{variant}"
@@ -254,6 +264,29 @@ class FixtureHttp(BaseHTTPRequestHandler):
         pass
 
 
+class FileHttp(FixtureHttp):
+    """A separate origin where only the per-release download ticket belongs."""
+
+    def do_GET(self):
+        if self.path == "/stats":
+            return super().do_GET()
+        request = urlsplit(self.path)
+        check_boundary(request, self.headers, "download", {}, files=True)
+        variant = next((name for name, ticket in TICKETS.items()
+                        if self.path == f"/nzb?ticket={ticket}"), None)
+        if variant is None:
+            record("unexpected_target")
+            self.send_error(403)
+            return
+        record("ticket_only")
+        record(f"{variant}_download")
+        if os.environ["EPISODE_BACKEND"] == "expired":
+            record("expired_ticket")
+            self.send_error(410)
+            return
+        self.reply(nzb(variant), "application/x-nzb")
+
+
 class FixtureNntp(socketserver.StreamRequestHandler):
     def handle(self):
         self.wfile.write(b"200 fixture NNTP ready\r\n")
@@ -283,6 +316,9 @@ class FixtureNntp(socketserver.StreamRequestHandler):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["files"]:
+        ThreadingHTTPServer(("0.0.0.0", 8080), FileHttp).serve_forever()
+        sys.exit(0)
     with socketserver.ThreadingTCPServer(("0.0.0.0", 1119), FixtureNntp) as nntp:
         Thread(target=nntp.serve_forever, daemon=True).start()
         ThreadingHTTPServer(("0.0.0.0", 8080), FixtureHttp).serve_forever()

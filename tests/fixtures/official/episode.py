@@ -1,4 +1,5 @@
 """Measure one interactive lookup and one explicit grab at the mock boundary."""
+from collections import Counter
 import json
 import os
 import sys
@@ -13,6 +14,8 @@ from media import SERIES, EPISODE_TITLE, PACK
 
 key, auth, upstream, sonarr_key, sab_key, mode = sys.argv[1:]
 base = os.environ["INDEXER_BASE"]
+scenario = os.environ["EPISODE_BACKEND"]
+separate = scenario in ("files", "expired")
 
 
 def sonarr(path, data=None):
@@ -33,7 +36,12 @@ def configure(kind, implementation, values, **options):
 
 
 def counts():
-    return get_json(STATS)
+    stats = Counter(get_json(STATS))
+    if separate:
+        files = get_json("http://files:8080/stats")
+        assert not stats["checked:grab"], "Download reached the API origin"
+        stats.update(files)
+    return stats
 
 
 def totals(events):
@@ -47,7 +55,8 @@ def report(name, before, middle, outcome):
     searches, downloads, caps, total = totals(delta)
     assert searches and downloads and downloads == total, (before, middle, after)
     assert delta.get("checked:search") == searches and delta.get("checked:grab") == downloads
-    flags = ("unexpected_host", "private_header", "internal_header_key", "internal_query_key", "unauthorized")
+    flags = ("unexpected_host", "private_header", "internal_header_key", "internal_url_key", "unauthorized",
+             "unexpected_body", "unexpected_target", "ticket_in_header")
     violations = [field for field in flags if after.get(field)]
     assert not violations, violations
     assert delta.get("expected_episode", 0) > 0, "Missing extended S02E07 query by series ID"
@@ -58,7 +67,12 @@ def report(name, before, middle, outcome):
         keyed = delta.get(f"authorized_query:{phase}", 0) == count
         header = delta.get(f"key_header:{phase}", 0) > 0
         print(f"BENCH {name} {phase} indexer_query_key_on_all={keyed} x_api_key_present={header}", flush=True)
-        if os.environ["EPISODE_BACKEND"] == "prowlarr":
+        if separate and phase == "grab":
+            assert not keyed and not header
+            assert delta.get("ticket_only") == downloads
+            assert delta.get("expired_ticket", 0) == (downloads if scenario == "expired" else 0)
+            print(f"BENCH {name} file_origin=ticket_only extra_parameters=false request_body=false", flush=True)
+        elif scenario != "fixture":
             assert keyed and not header, "Unexpected authentication at the mock indexer"
     initial = totals(before)
     selected = totals(middle)
@@ -104,7 +118,12 @@ if mode in ("direct", "bridge"):
     assert EPISODE_TITLE in releases, (len(releases), before, counts())
     url = releases[EPISODE_TITLE]
     middle = counts()
-    if os.environ["FIXTURE_MISSING_ARTICLE"] == "1":
+    if scenario == "expired":
+        headers, _ = request(url, status=307)
+        assert headers.get("Location") == "/static/download_failed.mp4", "Expected a download error"
+        assert not delivered_articles()
+        report("AIOStreams+" + mode, before, middle, "expired_no_article")
+    elif os.environ["FIXTURE_MISSING_ARTICLE"] == "1":
         check_missing_article(url)
         report("AIOStreams+" + mode, before, middle, "missing_article")
     else:
@@ -133,7 +152,14 @@ releases = sonarr("release?episodeId=1")
 middle = counts()
 assert any(r["title"] == EPISODE_TITLE for r in releases), (len(releases), before, middle)
 release = next(r for r in releases if r["title"] == EPISODE_TITLE)
-sonarr("release", {"guid": release["guid"], "indexerId": release["indexerId"]})
+selection = {"guid": release["guid"], "indexerId": release["indexerId"]}
+if scenario == "expired":
+    request("http://sonarr:8989/api/v3/release", headers={"X-Api-Key": sonarr_key}, data=selection, status=409)
+    assert not sab("queue")["queue"]["slots"]
+    assert not delivered_articles()
+    report("Sonarr+SABnzbd", before, middle, "expired_no_job")
+    sys.exit(0)
+sonarr("release", selection)
 queued = sab("queue")["queue"]
 assert queued["paused"]
 job_id, = [job["nzo_id"] for job in queued["slots"] if EPISODE_TITLE in job["filename"]]
