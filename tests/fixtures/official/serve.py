@@ -40,15 +40,24 @@ def check_boundary(request, headers, operation, params):
     if any(field in headers for field in ("Cookie", "Authorization", "Proxy-Authorization",
                                           "Forwarded", "X-Forwarded-For", "X-Real-IP", "Referer")):
         record("private_header")
-    if any(token in unquote(value) for _, value in headers.items() for token in PRIVATE):
+    header_values = [unquote(value) for _, value in headers.items()]
+    query = unquote(request.query)
+    if any(token in value for value in header_values for token in PRIVATE):
         record("internal_header_key")
-    if any(token in unquote(request.query) for token in PRIVATE):
+    if any(token in query for token in PRIVATE):
         record("internal_query_key")
+    if "X-Api-Key" in headers:
+        record(f"key_header:{phase}")
     if params.get("apikey") == UPSTREAM_KEY:
         record(f"authorized_query:{phase}")
-    if phase == "search" and params.get("t") == "tvsearch":
-        if (params.get("imdbid", "").removeprefix("tt") == SERIES[0][2:]
-                and params.get("season") == str(SEASON) and params.get("ep") == str(EPISODE)):
+    if phase == "search":
+        series_id = params.get("imdbid", "").removeprefix("tt")
+        title = " ".join(re.findall(r"\w+", params.get("q", "").casefold()))
+        if series_id == SERIES[0][2:] or SERIES[1].casefold() in title:
+            record("expected_series")
+        if (params.get("t") == "tvsearch" and series_id == SERIES[0][2:]
+                and params.get("season") == str(SEASON) and params.get("ep") == str(EPISODE)
+                and params.get("extended") == "1"):
             record("expected_episode")
 
 

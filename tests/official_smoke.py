@@ -73,6 +73,7 @@ def main():
         "limited": {"api_key": secrets.token_hex(24), "daily_limit": 2},
     }
     indexer_key = secrets.token_hex(24)
+    app_secret = secrets.token_hex(32)
     playback_auth = f"fixture:{secrets.token_hex(24)}"
     metadata_origins = (
         "https://v3-cinemeta.strem.io",
@@ -96,7 +97,7 @@ def main():
             if real:
                 run(prowlarr, network, "prowlarr", os.environ["PROWLARR_IMAGE"])
             prowlarr_key = read_prowlarr_key(prowlarr) if real else indexer_key
-            private = [person["api_key"] for person in people.values()] + [playback_auth.split(":")[1]]
+            private = [person["api_key"] for person in people.values()] + [playback_auth.split(":")[1], app_secret]
             if real:
                 private.append(prowlarr_key)
             if mode == "sonarr":
@@ -107,7 +108,8 @@ def main():
             run(
                 fixture, network, "fixture", gateway_image,
                 env={"FIXTURE_INDEXER_KEY": indexer_key, "FIXTURE_MISSING_ARTICLE": "1" if missing else "0",
-                     "FIXTURE_PRIVATE": json.dumps(private), "INDEXER_BASE": f"{backend}/1"},
+                     "FIXTURE_PRIVATE": json.dumps(private), "INDEXER_BASE": f"{backend}/1",
+                     "EPISODE_BACKEND": "prowlarr" if real else "fixture"},
                 mounts=((FIXTURES, "/fixture"),),
                 command=("python", "/fixture/serve.py"),
             )
@@ -127,7 +129,7 @@ def main():
             run(aiostreams, network, "aiostreams", aiostreams_image, env={
                 "BASE_URL": AIOSTREAMS_URL,
                 "INTERNAL_URL": "http://127.0.0.1:3000",
-                "SECRET_KEY": secrets.token_hex(32),
+                "SECRET_KEY": app_secret,
                 "AIOSTREAMS_AUTH": playback_auth,
                 "AIOSTREAMS_AUTH_REQUIRED": "false",
                 "ALLOW_PRIVATE_URLS": "true",

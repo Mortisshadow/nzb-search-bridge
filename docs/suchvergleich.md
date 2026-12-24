@@ -33,9 +33,13 @@ Die zugrunde liegenden Erwartungen stehen in [Query-Fixtures](../tests/test_sear
 
 ## Isolierter Episodentest in GitHub Actions
 
-Der Workflow [Episode API budget](../.github/workflows/episode.yml) zählt bei einem simulierten Newznab-Endpunkt Suchanfragen, NZB-Abrufe und Abfragen der unterstützten Funktionen (`caps`) getrennt. Das Messfenster beginnt nach der Einrichtung und unmittelbar vor der Suche nach **Copper Valley S02E07**. Die Zähler umfassen weder Metadaten noch den Datenverkehr zum simulierten NNTP-Provider. Ein echter Prowlarr ist in diesem Test nicht beteiligt.
+Der Workflow [Episode API budget](../.github/workflows/episode.yml) zählt bei einem simulierten Newznab-Endpunkt Suchanfragen, NZB-Abrufe und Abfragen der unterstützten Funktionen (`caps`) getrennt. Das Messfenster beginnt nach der Einrichtung und unmittelbar vor der Suche nach **Copper Valley S02E07**. Die Zähler umfassen weder Metadaten noch den Datenverkehr zum simulierten NNTP-Provider.
 
-- AIOStreams startet für jeden Versuch frisch, direkt oder mit der Bridge. Die NZB bleibt gleich. Bei verfügbarem Artikel prüft der Test die ersten 64 Bytes. Bei fehlendem Artikel prüft er die Fehlerweiterleitung und bestätigt am Provider, dass keine Artikeldaten geliefert wurden.
+Der Job `fixture` spricht den Mock direkt an. Der Job `prowlarr` setzt für jeden Clientpfad eine frische Prowlarr-Instanz mit einem einzigen Indexer vom Typ Generic Newznab dazwischen. In beiden Jobs bedeutet `direct` bei AIOStreams, dass die Bridge entfällt. Alle Dienste laufen in internen Docker-Netzen. Die externen Dienste für Metadaten, Newznab und NNTP sind simuliert.
+
+Der Mock prüft den Zielhost, die Serienzuordnung aller Suchen und mindestens eine erweiterte TV-Abfrage mit passender IMDb-ID, Staffel und Episode. Er zählt getrennt für Suche und NZB-Abruf, ob der Indexerschlüssel im Parameter `apikey` steht und ob ein `X-Api-Key`-Header ankommt. Der Test prüft Header und URL-Parameter auf die bekannten internen Testschlüssel im Klartext und nach einmaliger URL-Dekodierung. Er prüft außerdem auf `Authorization`, `Proxy-Authorization`, `Cookie`, `Referer`, `Forwarded`, `X-Forwarded-For` und `X-Real-IP`. Der Bericht enthält Zähler und Prüfergebnisse, keine vollständigen Anfragen.
+
+- AIOStreams startet für jeden Versuch frisch, direkt oder mit der Bridge. Die NZB bleibt gleich. Bei verfügbarem Artikel prüft der Test die ersten 64 Bytes. Der Job `fixture` prüft zusätzlich bei fehlendem Artikel die Fehlerweiterleitung und bestätigt am Provider, dass keine Artikeldaten geliefert wurden.
 - Sonarr übergibt das Einzelrelease an SABnzbd. Der Test misst denselben Auftrag zweimal, zuerst in der pausierten Warteschlange und dann nach Abschluss. Beide Zeilen sind kumulativ. Der Runner vergleicht die vollständige Datei mit den synthetischen Testdaten.
 
 Die Zähler im Actions-Bericht messen die Last an dieser Schnittstelle. Eine erfolgreiche Datenübertragung lässt sich erst durch die separaten Prüfungen am Provider und am Client bestätigen. Kein Test spielt ein Video ab.

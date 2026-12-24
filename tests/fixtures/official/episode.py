@@ -50,10 +50,16 @@ def report(name, before, middle, outcome):
     flags = ("unexpected_host", "private_header", "internal_header_key", "internal_query_key", "unauthorized")
     violations = [field for field in flags if after.get(field)]
     assert not violations, violations
-    matched = delta.get("expected_episode", 0) > 0
-    keyed = delta.get("authorized_query:search") == searches and delta.get("authorized_query:grab") == downloads
+    assert delta.get("expected_episode", 0) > 0, "Missing extended S02E07 query by series ID"
+    assert delta.get("expected_series", 0) == searches, "Search unrelated to fixture series"
     print(f"BENCH {name} host_ok=true private_headers=false internal_keys=false "
-          f"episode_fields={matched} indexer_key_in_search_and_grab_query={keyed}", flush=True)
+          "episode_fields_ok=true all_searches_for_fixture_series=true", flush=True)
+    for phase, count in (("search", searches), ("grab", downloads)):
+        keyed = delta.get(f"authorized_query:{phase}", 0) == count
+        header = delta.get(f"key_header:{phase}", 0) > 0
+        print(f"BENCH {name} {phase} indexer_query_key_on_all={keyed} x_api_key_present={header}", flush=True)
+        if os.environ["EPISODE_BACKEND"] == "prowlarr":
+            assert keyed and not header, "Unexpected authentication at the mock indexer"
     initial = totals(before)
     selected = totals(middle)
     print(f"BENCH {name} searches={searches} episode_grabs={downloads} caps={caps} "
