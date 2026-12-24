@@ -31,6 +31,15 @@ Die folgenden Ergebnisse verwenden künstliche Releases. Der Test hält die Inde
 
 Die zugrunde liegenden Erwartungen stehen in [Query-Fixtures](../tests/test_search.py#L28-L49) und [Merge-Fixtures](../tests/test_search.py#L52-L82). Die Merge-Regeln selbst stehen in [merge_releases](../nzb_search/search.py#L224-L290).
 
+## Isolierter Episodentest in GitHub Actions
+
+Der Workflow [Episode API budget](../.github/workflows/episode.yml) zählt bei einem simulierten Newznab-Endpunkt Suchanfragen, NZB-Abrufe und Abfragen der unterstützten Funktionen (`caps`) getrennt. Das Messfenster beginnt nach der Einrichtung und unmittelbar vor der Suche nach **Copper Valley S02E07**. Die Zähler umfassen weder Metadaten noch den Datenverkehr zum simulierten NNTP-Provider. Ein echter Prowlarr ist in diesem Test nicht beteiligt.
+
+- AIOStreams startet für jeden Versuch frisch, direkt oder mit der Bridge. Die NZB bleibt gleich. Bei verfügbarem Artikel prüft der Test die ersten 64 Bytes. Bei fehlendem Artikel prüft er die Fehlerweiterleitung und bestätigt am Provider, dass keine Artikeldaten geliefert wurden.
+- Sonarr übergibt das Einzelrelease an SABnzbd. Der Test misst denselben Auftrag zweimal, zuerst in der pausierten Warteschlange und dann nach Abschluss. Beide Zeilen sind kumulativ. Der Runner vergleicht die vollständige Datei mit den synthetischen Testdaten.
+
+Die Zähler im Actions-Bericht messen die Last an dieser Schnittstelle. Eine erfolgreiche Datenübertragung lässt sich erst durch die separaten Prüfungen am Provider und am Client bestätigen. Kein Test spielt ein Video ab.
+
 ## Wiederholbarer Vergleich in einer Test-LXC
 
 ### Vorbereitung

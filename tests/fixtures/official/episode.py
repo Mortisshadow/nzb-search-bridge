@@ -56,16 +56,18 @@ def check_missing_article(url):
     assert stats.get(f"body:{article}", 0) == 0, "The provider served the missing article"
 
 
-def complete_job(job_id):
-    bodies = f"body:{PACK[1][0]}"
-    initial = get_json(STATS)[bodies]
+def delivered_articles():
+    return get_json(STATS).get(f"body:{PACK[1][0]}", 0)
+
+
+def complete_job(job_id, initial):
     assert sab("resume")["status"]
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
         for job in sab("history")["history"]["slots"]:
             if job["nzo_id"] == job_id and job["status"] in ("Completed", "Failed"):
                 assert job["status"] == "Completed", job.get("fail_message")
-                assert get_json(STATS)[bodies] > initial, "No new article delivered to SABnzbd"
+                assert delivered_articles() > initial, "No new article delivered to SABnzbd"
                 return
         time.sleep(1)
     raise TimeoutError("SABnzbd did not finish the synthetic job")
@@ -83,7 +85,7 @@ if os.environ["FIXTURE_MISSING_ARTICLE"] == "1":
     report("AIOStreams+" + mode, before, middle, "missing_article")
     sys.exit(0)
 play_episode(url)
-assert get_json(STATS)[f"body:{PACK[1][0]}"] > 0
+assert delivered_articles() > 0
 report("AIOStreams+" + mode, before, middle, "verified_64_bytes")
 if mode == "direct":
     sys.exit(0)
@@ -101,6 +103,7 @@ configure("downloadclient", "Sabnzbd", dict(host="sab", port=8080, apiKey=sab_ke
 configure("indexer", "Newznab", dict(baseUrl="http://fixture:8080/1", apiPath="/api",
           apiKey=upstream, categories=[5000]), enableRss=False, enableAutomaticSearch=False,
           enableInteractiveSearch=True, priority=25)
+initial_articles = delivered_articles()
 before = counts()
 releases = sonarr("release?episodeId=1")
 middle = counts()
@@ -110,6 +113,7 @@ sonarr("release", {"guid": release["guid"], "indexerId": release["indexerId"]})
 queued = sab("queue")["queue"]
 assert queued["paused"]
 job_id, = [job["nzo_id"] for job in queued["slots"] if EPISODE_TITLE in job["filename"]]
+assert delivered_articles() == initial_articles, "Article delivered while SABnzbd was paused"
 report("Sonarr+SABnzbd", before, middle, "queued_paused")
-complete_job(job_id)
+complete_job(job_id, initial_articles)
 report("Sonarr+SABnzbd", before, middle, "job_completed")
