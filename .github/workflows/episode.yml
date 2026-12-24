@@ -17,10 +17,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: |
-          docker pull "$SONARR_IMAGE" &
+      - shell: bash
+        run: |
+          pull() { docker pull "$1" || { sleep 5 && docker pull "$1"; }; }
+          pull "$SONARR_IMAGE" &
           sonarr=$!
-          docker pull "$SAB_IMAGE" &
+          pull "$SAB_IMAGE" &
           sab=$!
           wait "$sonarr"
           wait "$sab"
@@ -37,7 +39,7 @@ jobs:
           docker cp sab/sabnzbd.ini sab:/config/sabnzbd.ini
           docker start sonarr sab
           docker build -t nzb-search:local .
-          docker pull "$AIOSTREAMS_IMAGE"
+          pull "$AIOSTREAMS_IMAGE"
           export SONARR_KEY=$(sed -n 's/.*<ApiKey>\(.*\)<\/ApiKey>.*/\1/p' sonarr/config.xml)
           export SAB_KEY=$(sed -n 's/^api_key = //p' sab/sabnzbd.ini)
           test -n "$SONARR_KEY" && test -n "$SAB_KEY" || exit 1

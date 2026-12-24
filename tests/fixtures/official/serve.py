@@ -102,7 +102,7 @@ def search_releases(indexer, params):
 
     if params.get("extended") != "1" or "q" in params:
         return []
-    media = MEDIA.get(f"tt{params.get('imdbid', '')}")
+    media = MEDIA.get(f"tt{params.get('imdbid', '').removeprefix('tt')}")
     if function == "movie" and media and media[2] == "movie" and params.get("year") == str(YEAR):
         record(f"movie:{indexer}:{media[0]}")
         return [(media, "movie")]

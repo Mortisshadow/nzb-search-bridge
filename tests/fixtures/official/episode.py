@@ -11,7 +11,7 @@ key, auth, upstream, sonarr_key, sab_key = sys.argv[1:]
 
 def sonarr(path, data=None):
     return json.loads(request("http://sonarr:8989/api/v3/" + path, headers={"X-Api-Key": sonarr_key},
-                              data=data, status=201 if data else 200)[1])
+                              data=data, status=201 if data and path != "release" else 200)[1])
 
 
 def sab(mode):
