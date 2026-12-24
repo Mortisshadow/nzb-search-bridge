@@ -10,8 +10,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
-      SONARR_IMAGE: lscr.io/linuxserver/sonarr:latest
-      SAB_IMAGE: lscr.io/linuxserver/sabnzbd:latest
+      SONARR_IMAGE: docker.io/linuxserver/sonarr:latest
+      SAB_IMAGE: docker.io/linuxserver/sabnzbd:latest
       AIOSTREAMS_IMAGE: ghcr.io/viren070/aiostreams:v2.38.1
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +29,10 @@ jobs:
           docker network create --internal bench
           docker run -d --name sonarr --network bench "$SONARR_IMAGE"
           docker run -d --name sab --network bench "$SAB_IMAGE"
+          pull "$AIOSTREAMS_IMAGE" &
+          aio=$!
+          docker build -t nzb-search:local . &
+          build=$!
           sleep 17
           docker stop sonarr sab
           docker cp sonarr:/config ./sonarr
@@ -37,9 +41,6 @@ jobs:
           sed -i 's/^host_whitelist =.*/host_whitelist = sab,/' sab/sabnzbd.ini
           docker cp sonarr/sonarr.db sonarr:/config/sonarr.db
           docker cp sab/sabnzbd.ini sab:/config/sabnzbd.ini
-          docker start sonarr sab
-          docker build -t nzb-search:local .
-          pull "$AIOSTREAMS_IMAGE"
           export SONARR_KEY=$(sed -n 's/.*<ApiKey>\(.*\)<\/ApiKey>.*/\1/p' sonarr/config.xml)
           export SAB_KEY=$(sed -n 's/^api_key = //p' sab/sabnzbd.ini)
           test -n "$SONARR_KEY" && test -n "$SAB_KEY" || exit 1
