@@ -6,12 +6,15 @@ from pathlib import Path
 import secrets
 import subprocess
 from tempfile import TemporaryDirectory
+import time
+import xml.etree.ElementTree as ET
 
 from fixtures.official.media import EPISODE_BYTES
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "official"
 FIXTURE_URL = "http://fixture:8080"
+PROWLARR_URL = "http://prowlarr:9696"
 GATEWAY_URL = "http://gateway:8080"
 AIOSTREAMS_URL = "http://aiostreams:3000"
 
@@ -35,8 +38,27 @@ def run(container, network, alias, image, *, env=None, mounts=(), command=()):
     docker(*args, image, *command, stdout=subprocess.DEVNULL)
 
 
+def read_prowlarr_key(container):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        config = subprocess.run(("docker", "exec", container, "cat", "/config/config.xml"),
+                                capture_output=True, check=False)
+        if config.returncode == 0:
+            try:
+                key = ET.fromstring(config.stdout).findtext("ApiKey")
+                if key:
+                    return key
+            except ET.ParseError:
+                pass  # The first-run config may still be written.
+        time.sleep(1)
+    raise TimeoutError("Prowlarr never wrote its temporary API key")
+
+
 def main():
     benchmark = os.environ.get("EPISODE_BENCH") == "1"
+    mode = os.environ["EPISODE_MODE"] if benchmark else None
+    real = benchmark and os.environ.get("EPISODE_BACKEND") == "prowlarr"
+    backend = PROWLARR_URL if real else FIXTURE_URL
     missing = benchmark and os.environ.get("FIXTURE_MISSING_ARTICLE") == "1"
     aiostreams_image = os.environ["AIOSTREAMS_IMAGE"]
     gateway_image = os.environ.get("GATEWAY_IMAGE", "nzb-search:local")
@@ -45,11 +67,12 @@ def main():
     fixture = f"{network}-fixture"
     gateway = f"{network}-gateway"
     aiostreams = f"{network}-aiostreams"
+    prowlarr = f"{network}-prowlarr"
     people = {
         "unlimited": {"api_key": secrets.token_hex(24), "daily_limit": None},
         "limited": {"api_key": secrets.token_hex(24), "daily_limit": 2},
     }
-    prowlarr_key = secrets.token_hex(24)
+    indexer_key = secrets.token_hex(24)
     playback_auth = f"fixture:{secrets.token_hex(24)}"
     metadata_origins = (
         "https://v3-cinemeta.strem.io",
@@ -70,14 +93,29 @@ def main():
         people_path.chmod(0o644)  # The gateway container runs as UID 10001.
         docker("network", "create", "--internal", network, stdout=subprocess.DEVNULL)
         try:
+            if real:
+                run(prowlarr, network, "prowlarr", os.environ["PROWLARR_IMAGE"])
+            prowlarr_key = read_prowlarr_key(prowlarr) if real else indexer_key
+            private = [person["api_key"] for person in people.values()] + [playback_auth.split(":")[1]]
+            if real:
+                private.append(prowlarr_key)
+            if mode == "sonarr":
+                private.extend([os.environ["SONARR_KEY"], os.environ["SAB_KEY"]])
+            if os.environ.get("GITHUB_ACTIONS"):
+                for value in [indexer_key, *private]:
+                    print(f"::add-mask::{value}", flush=True)
             run(
                 fixture, network, "fixture", gateway_image,
-                env={"FIXTURE_PROWLARR_KEY": prowlarr_key, "FIXTURE_MISSING_ARTICLE": "1" if missing else "0"},
+                env={"FIXTURE_INDEXER_KEY": indexer_key, "FIXTURE_MISSING_ARTICLE": "1" if missing else "0",
+                     "FIXTURE_PRIVATE": json.dumps(private), "INDEXER_BASE": f"{backend}/1"},
                 mounts=((FIXTURES, "/fixture"),),
                 command=("python", "/fixture/serve.py"),
             )
+            if real:
+                docker("exec", fixture, "python", "/fixture/setup_indexer.py", prowlarr_key)
             run(gateway, network, "gateway", gateway_image, env={
-                "PROWLARR_URL": FIXTURE_URL,
+                "PROWLARR_URL": backend,
+                "PROWLARR_REDIRECT_HOSTS": FIXTURE_URL if real else "",
                 "PROWLARR_API_KEY": prowlarr_key,
                 "PROWLARR_INDEXER_IDS": "1" if benchmark else "1,2",
                 "NZB_GRAB_URL": GATEWAY_URL,
@@ -104,8 +142,7 @@ def main():
                 "USENET_MATROSKA_HOLE_FILL": "false",
             })
             if benchmark:
-                mode = os.environ["EPISODE_MODE"]
-                services = ("sonarr", "sab") if mode == "bridge" and not missing else ()
+                services = ("sonarr", "sab") if mode == "sonarr" else ()
                 connected = []
                 try:
                     for service in services:
@@ -144,12 +181,14 @@ with sqlite3.connect(os.environ["NZB_DB"]) as db:
                 raise AssertionError(f"Unexpected gateway admissions: {actual!r}, expected {expected!r}")
             print("Gateway recorded two charged searches for the limited person.", flush=True)
         except BaseException:
-            for container in (fixture, gateway, aiostreams):
-                subprocess.run(("docker", "logs", "--tail", "100", container), check=False)
+            if not benchmark:
+                for container in (fixture, gateway, aiostreams):
+                    subprocess.run(("docker", "logs", "--tail", "100", container), check=False)
             raise
         finally:
             subprocess.run(
-                ("docker", "rm", "--force", fixture, gateway, aiostreams),
+                ("docker", "rm", "--force", "--volumes", fixture, gateway, aiostreams,
+                 *([prowlarr] if real else [])),
                 check=False, stdout=subprocess.DEVNULL,
             )
             subprocess.run(

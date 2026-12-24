@@ -6,12 +6,13 @@ import time
 from urllib.parse import urlencode
 
 from check import (
-    AIOSTREAMS, DIRECT_INDEXER, GATEWAY, STATS, add_user,
+    AIOSTREAMS, GATEWAY, STATS, add_user,
     get_json, lookup, play_episode, request, wait_ready,
 )
 from media import SERIES, EPISODE_TITLE, PACK
 
 key, auth, upstream, sonarr_key, sab_key, mode = sys.argv[1:]
+base = os.environ["INDEXER_BASE"]
 
 
 def sonarr(path, data=None):
@@ -32,17 +33,31 @@ def configure(kind, implementation, values, **options):
 
 
 def counts():
-    events = get_json(STATS)
+    return get_json(STATS)
+
+
+def totals(events):
     return (events.get("search:1", 0), events.get("episode_download", 0), events.get("caps:1", 0),
             sum(v for k, v in events.items() if k.endswith("_download")))
 
 
 def report(name, before, middle, outcome):
     after = counts()
-    searches, downloads, caps, total = [a-b for a, b in zip(after, before)]
+    delta = {k: v - before.get(k, 0) for k, v in after.items()}
+    searches, downloads, caps, total = totals(delta)
     assert searches and downloads and downloads == total, (before, middle, after)
+    assert delta.get("checked:search") == searches and delta.get("checked:grab") == downloads
+    flags = ("unexpected_host", "private_header", "internal_header_key", "internal_query_key", "unauthorized")
+    violations = [field for field in flags if after.get(field)]
+    assert not violations, violations
+    matched = delta.get("expected_episode", 0) > 0
+    keyed = delta.get("authorized_query:search") == searches and delta.get("authorized_query:grab") == downloads
+    print(f"BENCH {name} host_ok=true private_headers=false internal_keys=false "
+          f"episode_fields={matched} indexer_key_in_search_and_grab_query={keyed}", flush=True)
+    initial = totals(before)
+    selected = totals(middle)
     print(f"BENCH {name} searches={searches} episode_grabs={downloads} caps={caps} "
-          f"searches_before_selection={middle[0]-before[0]} grabs_before_selection={middle[1]-before[1]} "
+          f"searches_before_selection={selected[0]-initial[0]} grabs_before_selection={selected[1]-initial[1]} "
           f"outcome={outcome}", flush=True)
 
 
@@ -74,22 +89,25 @@ def complete_job(job_id, initial):
 
 
 wait_ready(GATEWAY + "/healthz")
-wait_ready(AIOSTREAMS + "/api/v1/health")
-profile = (add_user(upstream, auth, "direct", endpoint=DIRECT_INDEXER)
-           if mode == "direct" else add_user(key, auth, "benchmark"))
-before = counts()
-url = lookup(profile, SERIES)[EPISODE_TITLE]
-middle = counts()
-if os.environ["FIXTURE_MISSING_ARTICLE"] == "1":
-    check_missing_article(url)
-    report("AIOStreams+" + mode, before, middle, "missing_article")
-    sys.exit(0)
-play_episode(url)
-assert delivered_articles() > 0
-report("AIOStreams+" + mode, before, middle, "verified_64_bytes")
-if mode == "direct":
+if mode in ("direct", "bridge"):
+    wait_ready(AIOSTREAMS + "/api/v1/health")
+    profile = (add_user(upstream, auth, "direct", endpoint=base + "/api")
+               if mode == "direct" else add_user(key, auth, "benchmark"))
+    before = counts()
+    releases = lookup(profile, SERIES)
+    assert EPISODE_TITLE in releases, (len(releases), before, counts())
+    url = releases[EPISODE_TITLE]
+    middle = counts()
+    if os.environ["FIXTURE_MISSING_ARTICLE"] == "1":
+        check_missing_article(url)
+        report("AIOStreams+" + mode, before, middle, "missing_article")
+    else:
+        play_episode(url)
+        assert delivered_articles() > 0
+        report("AIOStreams+" + mode, before, middle, "verified_64_bytes")
     sys.exit(0)
 
+assert mode == "sonarr"
 print("Sonarr", sonarr("system/status")["version"], "SABnzbd", sab("version"))
 sab("set_config", section="misc", keyword="complete_dir", value="/config/fixture-complete")
 sab("set_config", section="servers", keyword="fixture", host="fixture", port=1119,
@@ -100,7 +118,7 @@ categories = sab("get_cats")["categories"]
 assert "tv" in categories, categories
 configure("downloadclient", "Sabnzbd", dict(host="sab", port=8080, apiKey=sab_key,
           tvCategory="tv", useSsl=False), enable=True, priority=1)
-configure("indexer", "Newznab", dict(baseUrl="http://fixture:8080/1", apiPath="/api",
+configure("indexer", "Newznab", dict(baseUrl=base, apiPath="/api",
           apiKey=upstream, categories=[5000]), enableRss=False, enableAutomaticSearch=False,
           enableInteractiveSearch=True, priority=25)
 initial_articles = delivered_articles()

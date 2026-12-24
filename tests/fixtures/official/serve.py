@@ -8,7 +8,7 @@ import os
 import re
 import socketserver
 from threading import Lock, Thread
-from urllib.parse import parse_qs, urlencode, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 import xml.etree.ElementTree as ET
 import zlib
 
@@ -19,7 +19,8 @@ NEWZNAB = "http://www.newznab.com/DTD/2010/feeds/attributes/"
 ET.register_namespace("newznab", NEWZNAB)
 GROUP = "alt.binaries.fixture"
 PUBLISHED = 1735603200
-UPSTREAM_KEY = os.environ["FIXTURE_PROWLARR_KEY"]
+UPSTREAM_KEY = os.environ["FIXTURE_INDEXER_KEY"]
+PRIVATE = json.loads(os.environ["FIXTURE_PRIVATE"])
 RELEASE_SIZES = {"alternate_episode": "450000000", "pack": "1000000000", "german_pack": "1100000000"}
 events = Counter()
 events_lock = Lock()
@@ -28,6 +29,27 @@ events_lock = Lock()
 def record(event):
     with events_lock:
         events[event] += 1
+
+
+def check_boundary(request, headers, operation, params):
+    """Keep only contract checks. Never store traffic, user agents, or key values."""
+    phase = "grab" if operation == "download" else "caps" if params.get("t") == "caps" else "search"
+    record(f"checked:{phase}")
+    if headers.get("Host") != "fixture:8080":
+        record("unexpected_host")
+    if any(field in headers for field in ("Cookie", "Authorization", "Proxy-Authorization",
+                                          "Forwarded", "X-Forwarded-For", "X-Real-IP", "Referer")):
+        record("private_header")
+    if any(token in unquote(value) for _, value in headers.items() for token in PRIVATE):
+        record("internal_header_key")
+    if any(token in unquote(request.query) for token in PRIVATE):
+        record("internal_query_key")
+    if params.get("apikey") == UPSTREAM_KEY:
+        record(f"authorized_query:{phase}")
+    if phase == "search" and params.get("t") == "tvsearch":
+        if (params.get("imdbid", "").removeprefix("tt") == SERIES[0][2:]
+                and params.get("season") == str(SEASON) and params.get("ep") == str(EPISODE)):
+            record("expected_episode")
 
 
 def metadata(media):
@@ -199,10 +221,12 @@ class FixtureHttp(BaseHTTPRequestHandler):
         if not match:
             self.send_error(404)
             return
+        indexer, operation = match.groups()
+        check_boundary(request, self.headers, operation, params)
         if UPSTREAM_KEY not in (self.headers.get("X-Api-Key"), params.get("apikey")):
+            record("unauthorized")
             self.send_error(401)
             return
-        indexer, operation = match.groups()
         if operation == "download":
             variant = params.get("release")
             if params.get("id") != SERIES[0] or variant not in ("pack", "german_pack", "episode", "alternate_episode"):

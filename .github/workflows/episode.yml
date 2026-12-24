@@ -7,12 +7,17 @@ permissions:
   contents: read
 jobs:
   episode:
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [fixture, prowlarr]
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
       SONARR_IMAGE: docker.io/linuxserver/sonarr:latest
       SAB_IMAGE: docker.io/linuxserver/sabnzbd:latest
       AIOSTREAMS_IMAGE: ghcr.io/viren070/aiostreams:v2.38.1
+      EPISODE_BACKEND: ${{ matrix.backend }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -24,6 +29,10 @@ jobs:
           sonarr=$!
           pull "$SAB_IMAGE" &
           sab=$!
+          if [[ "$EPISODE_BACKEND" == prowlarr ]]; then
+            export PROWLARR_IMAGE=docker.io/linuxserver/prowlarr:latest
+            pull "$PROWLARR_IMAGE"
+          fi
           wait "$sonarr"
           wait "$sab"
           docker network create --internal bench
@@ -49,10 +58,11 @@ jobs:
           test -n "$SONARR_KEY" && test -n "$SAB_KEY" || exit 1
           echo "::add-mask::$SONARR_KEY"
           echo "::add-mask::$SAB_KEY"
-          for missing in 1 0; do
-            for mode in direct bridge; do
-              EPISODE_BENCH=1 EPISODE_MODE="$mode" FIXTURE_MISSING_ARTICLE="$missing" \
-                python tests/official_smoke.py | tee -a results.log
-            done
+          export EPISODE_BENCH=1
+          for mode in direct bridge sonarr; do
+            if [[ "$mode" != sonarr && "$EPISODE_BACKEND" == fixture ]]; then
+              EPISODE_MODE="$mode" FIXTURE_MISSING_ARTICLE=1 python tests/official_smoke.py | tee -a results.log
+            fi
+            EPISODE_MODE="$mode" python tests/official_smoke.py | tee -a results.log
           done
           grep '^BENCH ' results.log | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
