@@ -39,6 +39,7 @@ jobs:
           docker cp sab:/config ./sab
           sqlite3 sonarr/sonarr.db < tests/fixtures/official/episode.sql
           sed -i 's/^host_whitelist =.*/host_whitelist = sab,/' sab/sabnzbd.ini
+          sed -i '/^\[categories\]$/a [[tv]]\nname = tv\ndir = tv' sab/sabnzbd.ini
           docker cp sonarr/sonarr.db sonarr:/config/sonarr.db
           docker cp sab/sabnzbd.ini sab:/config/sabnzbd.ini
           docker start sonarr sab
