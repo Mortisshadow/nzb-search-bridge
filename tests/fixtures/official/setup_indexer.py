@@ -4,10 +4,12 @@ import os
 import sys
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 import xml.etree.ElementTree as ET
 
 from check import STATS, request, wait_ready
+from media import SERIES
 
 ROOT = "http://prowlarr:9696/api/v1/"
 
@@ -47,16 +49,20 @@ item.update(name="Fixture", enable=True, appProfileId=api("appprofile")[0]["id"]
 saved = api("indexer", item)
 assert saved["id"] == 1 and saved["enable"] and saved["implementation"] == "Newznab"
 
+# Check the exact first hop before measuring either client. Do not follow it.
 tickets = json.loads(os.environ["FIXTURE_TICKETS"])
 if tickets:
-    # Check Prowlarr's first hop separately before measuring either client.
-    # The control request must never follow the redirect with the API header.
     wait_ready("http://files:8080/stats")
-    base = os.environ["INDEXER_BASE"]
-    auth = {"X-Api-Key": sys.argv[1]}
-    _, feed = request(base + "/api?t=search&cat=5000", headers=auth)
-    link = ET.fromstring(feed).findtext("./channel/item/link")
-    assert link and link.startswith(base + "/download?")
-    headers, _ = request(link, headers=auth, status=301)
-    assert headers.get("Location") == "http://files:8080/nzb?ticket=" + tickets["episode"]
-    print("BENCH Prowlarr redirect=301 location=ticket_only", flush=True)
+    expected = "http://files:8080/nzb?ticket=" + tickets["episode"]
+else:
+    expected = "http://fixture:8080/1/download?" + urlencode({
+        "id": SERIES[0], "release": "episode", "apikey": os.environ["FIXTURE_INDEXER_KEY"],
+    })
+base = os.environ["INDEXER_BASE"]
+auth = {"X-Api-Key": sys.argv[1]}
+_, feed = request(base + "/api?t=search&cat=5000", headers=auth)
+link = ET.fromstring(feed).findtext("./channel/item/link")
+assert link and link.startswith(base + "/download?")
+headers, _ = request(link, headers=auth, status=301)
+assert headers.get("Location") == expected, "Prowlarr changed the NZB destination"
+print("BENCH Prowlarr redirect=301 location_matches_feed=true", flush=True)

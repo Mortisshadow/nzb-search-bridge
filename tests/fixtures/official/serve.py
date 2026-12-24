@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 import xml.etree.ElementTree as ET
 import zlib
 
-from media import EPISODE, MEDIA, PACK, SEASON, SERIES, YEAR, release_title
+from media import EPISODE, EPISODE_TITLE, MEDIA, PACK, SEASON, SERIES, YEAR, release_title
 
 
 NEWZNAB = "http://www.newznab.com/DTD/2010/feeds/attributes/"
@@ -47,10 +47,16 @@ def check_boundary(request, headers, operation, params, *, files=False):
         record("unexpected_body")
     protected = [*PRIVATE, UPSTREAM_KEY] if files else PRIVATE
     header_values = [unquote(value) for _, value in headers.items()]
+    target = unquote(request.geturl())
     if any(token in value for value in header_values for token in protected):
         record("internal_header_key")
-    if any(token in unquote(request.geturl()) for token in protected):
+    if any(token in target for token in protected):
         record("internal_url_key")
+    if files:
+        markers = (SERIES[0][2:], SERIES[1], EPISODE_TITLE, PACK[1][0], PACK[1][1],
+                   "http://prowlarr:", "http://gateway:", "http://sonarr:", "http://sab:", "http://aiostreams:")
+        if any(marker.casefold() in value.casefold() for value in header_values for marker in markers):
+            record("internal_metadata")
     if any(ticket in value for value in header_values for ticket in TICKETS.values()):
         record("ticket_in_header")
     if "X-Api-Key" in headers:
@@ -251,6 +257,10 @@ class FixtureHttp(BaseHTTPRequestHandler):
             if params.get("id") != SERIES[0] or variant not in ("pack", "german_pack", "episode", "alternate_episode"):
                 self.send_error(404)
                 return
+            if os.environ["EPISODE_BACKEND"] == "prowlarr":
+                expected = urlencode({"id": SERIES[0], "release": variant, "apikey": UPSTREAM_KEY})
+                if request.query != expected:
+                    record("unexpected_target")
             record(f"{variant}_download")
             self.reply(nzb(variant), "application/x-nzb")
             return
@@ -266,6 +276,12 @@ class FixtureHttp(BaseHTTPRequestHandler):
 
 class FileHttp(FixtureHttp):
     """A separate origin where only the per-release download ticket belongs."""
+
+    def parse_request(self):
+        parsed = super().parse_request()
+        if parsed and self.command != "GET":
+            record("unexpected_method")
+        return parsed
 
     def do_GET(self):
         if self.path == "/stats":

@@ -56,7 +56,7 @@ def report(name, before, middle, outcome):
     assert searches and downloads and downloads == total, (before, middle, after)
     assert delta.get("checked:search") == searches and delta.get("checked:grab") == downloads
     flags = ("unexpected_host", "private_header", "internal_header_key", "internal_url_key", "unauthorized",
-             "unexpected_body", "unexpected_target", "ticket_in_header")
+             "unexpected_body", "unexpected_method", "unexpected_target", "ticket_in_header", "internal_metadata")
     violations = [field for field in flags if after.get(field)]
     assert not violations, violations
     assert delta.get("expected_episode", 0) > 0, "Missing extended S02E07 query by series ID"
@@ -71,7 +71,8 @@ def report(name, before, middle, outcome):
             assert not keyed and not header
             assert delta.get("ticket_only") == downloads
             assert delta.get("expired_ticket", 0) == (downloads if scenario == "expired" else 0)
-            print(f"BENCH {name} file_origin=ticket_only extra_parameters=false request_body=false", flush=True)
+            print(f"BENCH {name} file_origin=ticket_only extra_parameters=false request_body=false "
+                  "internal_metadata=false", flush=True)
         elif scenario != "fixture":
             assert keyed and not header, "Unexpected authentication at the mock indexer"
     initial = totals(before)
@@ -105,7 +106,9 @@ def complete_job(job_id, initial):
                 assert delivered_articles() > initial, "No new article delivered to SABnzbd"
                 return
         time.sleep(1)
-    raise TimeoutError("SABnzbd did not finish the synthetic job")
+    queue = sab("queue")["queue"]
+    raise TimeoutError(f"SABnzbd timeout: paused={queue['paused']} queued={len(queue['slots'])} "
+                       f"articles={delivered_articles() - initial}")
 
 
 wait_ready(GATEWAY + "/healthz")

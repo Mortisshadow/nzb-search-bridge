@@ -35,7 +35,17 @@ Die zugrunde liegenden Erwartungen stehen in [Query-Fixtures](../tests/test_sear
 
 Der Workflow [Episode API budget](../.github/workflows/episode.yml) zählt bei einem simulierten Newznab-Endpunkt Suchanfragen, NZB-Abrufe und Abfragen der unterstützten Funktionen (`caps`) getrennt. Das Messfenster beginnt nach der Einrichtung und unmittelbar vor der Suche nach **Copper Valley S02E07**. Die Zähler umfassen weder Metadaten noch den Datenverkehr zum simulierten NNTP-Provider.
 
-Der Job `fixture` spricht den Mock direkt an. Der Job `prowlarr` setzt für jeden Clientpfad eine frische Prowlarr-Instanz mit einem einzigen Indexer vom Typ Generic Newznab dazwischen. In beiden Jobs bedeutet `direct` bei AIOStreams, dass die Bridge entfällt. Alle Dienste laufen in internen Docker-Netzen. Die externen Dienste für Metadaten, Newznab und NNTP sind simuliert.
+Der Job `fixture` spricht den Mock direkt an. Alle weiteren Jobs setzen für jeden Clientpfad eine frische Prowlarr-Instanz mit einem einzigen Indexer vom Typ Generic Newznab dazwischen. Bei AIOStreams bedeutet `direct`, dass die Bridge entfällt. Alle Dienste laufen in internen Docker-Netzen. Die externen Dienste für Metadaten, Newznab und NNTP sind simuliert.
+
+Vor der Messung fordert der Test für einen Beispieltreffer die Weiterleitung von Prowlarr an, prüft HTTP 301 und vergleicht den vollständigen Ziel-Link mit der Vorgabe des Feeds. Die Kontrollanfrage folgt der Weiterleitung nicht. Diese Vorbereitung kann bereits die Abfrage der Fähigkeiten auslösen.
+
+| Job mit Prowlarr | Vom Feed vorgegebenes NZB-Ziel | Erwartetes Ergebnis |
+|---|---|---|
+| `prowlarr` | Indexer selbst mit Serien-ID, Release und eigenem API-Schlüssel | Anfrage behält diese Parameter unverändert |
+| `files` | Separater Container mit zufälligem Ticket pro Release | Am Downloadhost kommt ausschließlich der vorgesehene Ticket-Parameter an |
+| `expired` | Gleicher Ticket-Aufbau, Downloadhost antwortet mit HTTP 410 | Kein ausgelieferter NNTP-Artikel und bei Sonarr kein Auftrag in SABnzbd |
+
+Der separate Downloadhost akzeptiert als NZB-Anfrage nur einen GET auf den genauen Ticket-Link. Die Prüfungen suchen nach einem angekündigten Request-Body, Schlüsseln, Ticket-Kopien und bekannten Markern für interne Dienst-URLs, Serie, Release, Dateinamen und Artikel-ID in Headern. Alle Schlüssel und Tickets sind synthetisch. Die Auswertung erfasst keine vollständigen HTTP-Mitschnitte und sagt nichts über unbekannte oder verschlüsselte Felder aus.
 
 Der Mock prüft den Zielhost, die Serienzuordnung aller Suchen und mindestens eine erweiterte TV-Abfrage mit passender IMDb-ID, Staffel und Episode. Er zählt getrennt für Suche und NZB-Abruf, ob der Indexerschlüssel im Parameter `apikey` steht und ob ein `X-Api-Key`-Header ankommt. Der Test prüft Header und URL-Parameter auf die bekannten internen Testschlüssel im Klartext und nach einmaliger URL-Dekodierung. Er prüft außerdem auf `Authorization`, `Proxy-Authorization`, `Cookie`, `Referer`, `Forwarded`, `X-Forwarded-For` und `X-Real-IP`. Der Bericht enthält Zähler und Prüfergebnisse, keine vollständigen Anfragen.
 

@@ -151,6 +151,28 @@ class ProwlarrTests(unittest.TestCase):
                 indexer.shutdown()
                 worker.join(timeout=2)
 
+    def test_allowed_host_never_receives_redirect_containing_prowlarr_key(self):
+        with http.server.ThreadingHTTPServer(
+            ("127.0.0.1", 0), self.server.RequestHandlerClass,
+        ) as indexer:
+            worker = threading.Thread(target=indexer.serve_forever, daemon=True)
+            worker.start()
+            try:
+                origin = f"http://127.0.0.1:{indexer.server_port}"
+                client = Prowlarr(self.base_url, "secret", timeout=2, redirect_hosts=(origin,))
+                for value in ("secret", "s%65cret"):
+                    with self.subTest(value=value):
+                        self.server_state["paths"].clear()
+                        self.server_state["redirect"] = f"{origin}/grab?ticket={value}"
+                        with self.assertRaises(UpstreamError) as caught:
+                            client.download(f"{self.base_url}/12/download?link=abc&apikey=secret", 12)
+                        self.assertEqual(self.server_state["paths"], ["/base/12/download?link=abc"])
+                        self.assertNotIn(value, str(caught.exception))
+                        self.assertNotIn("secret", str(caught.exception))
+            finally:
+                indexer.shutdown()
+                worker.join(timeout=2)
+
     def test_bad_upstream_status_is_sanitized(self):
         self.server_state.update(status=503, body=b"private key leaked in body")
         client = Prowlarr(self.base_url, "secret", timeout=2)
