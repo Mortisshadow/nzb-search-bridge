@@ -105,7 +105,7 @@ def main():
                 try:
                     docker("exec", fixture, "python", "/fixture/episode.py",
                            people["unlimited"]["api_key"], playback_auth, prowlarr_key,
-                           os.environ["SONARR_KEY"], os.environ["SAB_KEY"])
+                           os.environ["SONARR_KEY"], os.environ["SAB_KEY"], os.environ["EPISODE_MODE"])
                 finally:
                     for service in ("sonarr", "sab"):
                         docker("network", "disconnect", network, service)

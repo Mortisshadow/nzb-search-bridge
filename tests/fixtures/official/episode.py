@@ -3,10 +3,10 @@ import json
 import sys
 from urllib.parse import urlencode
 
-from check import AIOSTREAMS, GATEWAY, STATS, add_user, get_json, lookup, play_episode, request, wait_ready
+from check import AIOSTREAMS, DIRECT_INDEXER, GATEWAY, STATS, add_user, get_json, lookup, play_episode, request, wait_ready
 from media import SERIES, EPISODE_TITLE
 
-key, auth, upstream, sonarr_key, sab_key = sys.argv[1:]
+key, auth, upstream, sonarr_key, sab_key, mode = sys.argv[1:]
 
 
 def sonarr(path, data=None):
@@ -42,12 +42,15 @@ def report(name, before, middle):
 
 wait_ready(GATEWAY + "/healthz")
 wait_ready(AIOSTREAMS + "/api/v1/health")
-profile = add_user(key, auth, "benchmark")
+profile = (add_user(upstream, auth, "direct", endpoint=DIRECT_INDEXER)
+           if mode == "direct" else add_user(key, auth, "benchmark"))
 before = counts()
 url = lookup(profile, SERIES)[EPISODE_TITLE]
 middle = counts()
 play_episode(url)
-report("AIOStreams+bridge", before, middle)
+report("AIOStreams+" + mode, before, middle)
+if mode == "direct":
+    sys.exit(0)
 
 print("Sonarr", sonarr("system/status")["version"], "SABnzbd", sab("version"))
 assert sab("pause")["status"]

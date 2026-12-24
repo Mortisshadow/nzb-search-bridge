@@ -88,9 +88,11 @@ def newznab_feed(indexer, items):
 def search_releases(indexer, params):
     record(f"search:{indexer}")
     function = params.get("t")
+    if function in ("search", "tvsearch") and not any(
+        params.get(field) for field in ("q", "imdbid", "season", "ep", "tvdbid")
+    ):
+        return [(SERIES, "episode")]
     if function == "search":
-        if not params.get("q") and params.get("cat") == "5000":
-            return [(SERIES, "episode")]
         query = " ".join(re.findall(r"\w+", params.get("q", "").casefold()))
         title = SERIES[1].casefold()
         season = f"s{SEASON:02d}"

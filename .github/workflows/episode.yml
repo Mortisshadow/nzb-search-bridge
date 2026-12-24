@@ -49,5 +49,7 @@ jobs:
           test -n "$SONARR_KEY" && test -n "$SAB_KEY" || exit 1
           echo "::add-mask::$SONARR_KEY"
           echo "::add-mask::$SAB_KEY"
-          EPISODE_BENCH=1 python tests/official_smoke.py | tee results.log
+          for mode in direct bridge; do
+            EPISODE_BENCH=1 EPISODE_MODE="$mode" python tests/official_smoke.py | tee -a results.log
+          done
           grep '^BENCH ' results.log >> "$GITHUB_STEP_SUMMARY"
