@@ -14,8 +14,8 @@ def sonarr(path, data=None):
                               data=data, status=201 if data and path != "release" else 200)[1])
 
 
-def sab(mode):
-    return get_json("http://sab:8080/api?" + urlencode(dict(mode=mode, output="json", apikey=sab_key)))
+def sab(mode, **params):
+    return get_json("http://sab:8080/api?" + urlencode(dict(mode=mode, output="json", apikey=sab_key, **params)))
 
 
 def configure(kind, implementation, values, **options):
@@ -51,6 +51,9 @@ report("AIOStreams+bridge", before, middle)
 
 print("Sonarr", sonarr("system/status")["version"], "SABnzbd", sab("version"))
 assert sab("pause")["status"]
+sab("set_config", section="categories", keyword="tv", name="tv", dir="tv")
+categories = sab("get_cats")["categories"]
+assert "tv" in categories, categories
 configure("downloadclient", "Sabnzbd", dict(host="sab", port=8080, apiKey=sab_key,
           tvCategory="tv", useSsl=False), enable=True, priority=1)
 configure("indexer", "Newznab", dict(baseUrl="http://fixture:8080/1", apiPath="/api",
