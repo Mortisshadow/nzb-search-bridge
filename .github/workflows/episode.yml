@@ -1,0 +1,36 @@
+name: Episode API budget
+on:
+  push:
+    branches: [ci/episode-api-budget]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  episode:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      SONARR_IMAGE: lscr.io/linuxserver/sonarr:latest
+      SAB_IMAGE: lscr.io/linuxserver/sabnzbd:latest
+      AIOSTREAMS_IMAGE: ghcr.io/viren070/aiostreams:v2.38.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: |
+          docker pull "$SONARR_IMAGE" &
+          sonarr=$!
+          docker pull "$SAB_IMAGE" &
+          sab=$!
+          wait "$sonarr"
+          wait "$sab"
+          docker network create --internal bench
+          docker run -d --name sonarr --network bench "$SONARR_IMAGE"
+          docker run -d --name sab --network bench "$SAB_IMAGE"
+          sleep 17
+          docker stop sonarr sab
+          docker cp sonarr:/config ./sonarr
+          docker cp sab:/config ./sab
+          ls sonarr sab
+          sqlite3 sonarr/sonarr.db '.schema Series' '.schema Episodes'
+          grep -E '^(host|port|inet_exposure|host_whitelist|api_warnings|local_ranges) =' sab/sabnzbd.ini
