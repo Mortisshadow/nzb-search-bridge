@@ -142,6 +142,8 @@ def yenc(filename, raw):
 
 
 ARTICLES = {message_id: yenc(filename, raw) for message_id, filename, raw in PACK}
+# Keep the NZB intact even when the provider no longer has the episode.
+MISSING_ID = PACK[1][0] if os.environ.get("FIXTURE_MISSING_ARTICLE") == "1" else None
 
 
 def nzb(variant):
@@ -232,6 +234,9 @@ class FixtureNntp(socketserver.StreamRequestHandler):
                 self.wfile.write(b"111 20250101000000\r\n")
             elif command == "GROUP":
                 self.wfile.write(f"211 2 1 2 {GROUP}\r\n".encode())
+            elif command in ("BODY", "STAT") and message_id == MISSING_ID:
+                record(f"missing:{message_id}")
+                self.wfile.write(b"430 no such article\r\n")
             elif command in ("BODY", "STAT") and message_id in ARTICLES:
                 if command == "BODY":
                     record(f"body:{message_id}")

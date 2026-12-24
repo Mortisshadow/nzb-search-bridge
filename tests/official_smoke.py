@@ -35,6 +35,7 @@ def run(container, network, alias, image, *, env=None, mounts=(), command=()):
 
 def main():
     benchmark = os.environ.get("EPISODE_BENCH") == "1"
+    missing = benchmark and os.environ.get("FIXTURE_MISSING_ARTICLE") == "1"
     aiostreams_image = os.environ["AIOSTREAMS_IMAGE"]
     gateway_image = os.environ.get("GATEWAY_IMAGE", "nzb-search:local")
     suffix = secrets.token_hex(4)
@@ -69,7 +70,8 @@ def main():
         try:
             run(
                 fixture, network, "fixture", gateway_image,
-                env={"FIXTURE_PROWLARR_KEY": prowlarr_key}, mounts=((FIXTURES, "/fixture"),),
+                env={"FIXTURE_PROWLARR_KEY": prowlarr_key, "FIXTURE_MISSING_ARTICLE": "1" if missing else "0"},
+                mounts=((FIXTURES, "/fixture"),),
                 command=("python", "/fixture/serve.py"),
             )
             run(gateway, network, "gateway", gateway_image, env={
@@ -100,14 +102,19 @@ def main():
                 "USENET_MATROSKA_HOLE_FILL": "false",
             })
             if benchmark:
-                for service in ("sonarr", "sab"):
-                    docker("network", "connect", network, service)
+                mode = os.environ["EPISODE_MODE"]
+                services = ("sonarr", "sab") if mode == "bridge" and not missing else ()
+                connected = []
                 try:
+                    for service in services:
+                        docker("network", "connect", network, service)
+                        connected.append(service)
                     docker("exec", fixture, "python", "/fixture/episode.py",
                            people["unlimited"]["api_key"], playback_auth, prowlarr_key,
-                           os.environ["SONARR_KEY"], os.environ["SAB_KEY"], os.environ["EPISODE_MODE"])
+                           os.environ["SONARR_KEY"] if services else "",
+                           os.environ["SAB_KEY"] if services else "", mode)
                 finally:
-                    for service in ("sonarr", "sab"):
+                    for service in connected:
                         docker("network", "disconnect", network, service)
                 return
             docker(
